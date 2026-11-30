@@ -27,6 +27,18 @@ const userSchema = new mongoose.Schema({
     trim: true,
     default: ''
   },
+  isActive: {
+    type: Boolean,
+    default: true
+  },
+  pageAccess: {
+    type: Map,
+    of: new mongoose.Schema({
+      access: { type: Boolean, default: true },
+      order: { type: Number, default: 0 }
+    }, { _id: false }),
+    default: {}
+  },
   avatar: {
     type: String,
     default: ''

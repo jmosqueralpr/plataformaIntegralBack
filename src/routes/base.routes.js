@@ -1,5 +1,6 @@
 const express = require('express');
 const { authRequired } = require('../middlewares/validateToken.js');
+const { verifyPageAccess } = require('../middlewares/verifyPageAccess.js');
 const { blockGuest } = require('../middlewares/guest.middleware.js');
 const { validateSchema } = require('../middlewares/validator.middleware.js');
 const { createBaseSchema } = require('../schemas/base.schema.js');
@@ -14,15 +15,15 @@ const {
 
 const router = express.Router();
 
-// CRUD Bases
-router.get('/bases', authRequired, getBases);
-router.get('/base/:id', authRequired, getBase);
-router.post('/base', authRequired, blockGuest, validateSchema(createBaseSchema), createBase);
-router.put('/base/:id', authRequired, blockGuest, updateBase);
-router.patch('/base/:id', authRequired, blockGuest, updateBase);
-router.delete('/base/:id', authRequired, blockGuest, deleteBase);
+const pageMiddleware = verifyPageAccess('dashboardBaseAIS');
 
-module.exports = router;
+// CRUD Bases
+router.get('/bases', authRequired, pageMiddleware, getBases);
+router.get('/base/:id', authRequired, pageMiddleware, getBase);
+router.post('/base', authRequired, pageMiddleware, blockGuest, validateSchema(createBaseSchema), createBase);
+router.put('/base/:id', authRequired, pageMiddleware, blockGuest, updateBase);
+router.patch('/base/:id', authRequired, pageMiddleware, blockGuest, updateBase);
+router.delete('/base/:id', authRequired, pageMiddleware, blockGuest, deleteBase);
 
 
 /* pruebas de la base de datos:
@@ -54,3 +55,5 @@ ELIMINAR UNA BASE
 delete a localhost:3000/api/base/ID_de_la_Base
 
 */
+
+module.exports = router;

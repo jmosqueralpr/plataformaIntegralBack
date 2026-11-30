@@ -38,6 +38,48 @@ const ensureAdminAccess = async (req, res) => {
     return true;
 };
 
+const ensureSuperAdminAccess = async (req, res) => {
+    const currentUser = await User.findById(req.user.id).select('role');
+    if (!currentUser) {
+        res.status(404).json({ message: 'Usuario no encontrado.' });
+        return false;
+    }
+
+    const currentRole = normalizeRole(currentUser.role);
+    if (currentRole !== 'superAdmin') {
+        res.status(403).json({ message: 'Solo un super administrador puede realizar esta acción.' });
+        return false;
+    }
+
+    return true;
+};
+
+const canEditUser = async (currentUserId, targetUserId, currentRole) => {
+    // El superAdmin no se puede editar a sí mismo desde acá (se maneja en el front)
+    if (currentUserId.toString() === targetUserId.toString()) {
+        return false;
+    }
+
+    const targetUser = await User.findById(targetUserId).select('role isActive');
+    if (!targetUser) {
+        return false;
+    }
+
+    const targetRole = normalizeRole(targetUser.role);
+
+    // Nadie puede deshabilitar o editar al superAdmin
+    if (targetRole === 'superAdmin') {
+        return false;
+    }
+
+    // El admin no puede editar a otro admin ni al superAdmin
+    if (currentRole === 'admin' && targetRole === 'admin') {
+        return false;
+    }
+
+    return true;
+};
+
 //REGISTER
 
 const register = async (req, res) => { //Le agrege a la funcion async porque necesito el await para guardar en mongoDB. Ademas lo que es asincrono lo guardo en un try/catch.
@@ -63,7 +105,13 @@ const register = async (req, res) => { //Le agrege a la funcion async porque nec
 
         const token = await createAccessToken.createAccessToken( { id:userSaved._id, username: userSaved.username, role: userSaved.role } ); //Genero un token (Ver en libs/jwt.js)
 
-        res.cookie('token', token);     //Genero la cookie token.
+        res.cookie('token', token, {
+            httpOnly: true,
+            secure: process.env.NODE_ENV === "production",
+            sameSite: "lax",
+            path: "/",
+            maxAge: 3600000
+        });     //Genero la cookie token.
         res.json({                      //Devuelvo los datos de usuario al front.
             id: userSaved._id,
             username: userSaved.username,
@@ -121,6 +169,10 @@ const login = async (req, res) => { //Le agrege a la funcion async porque necesi
         
         if (!isMatch) return res.status(400).json({ message: "Invalid credentials" });
 
+        if (!userFound.isActive) {
+            return res.status(403).json({ message: "Tu cuenta ha sido deshabilitada. Contactá al administrador." });
+        }
+
  
         const token = await createAccessToken.createAccessToken( { id:userFound._id, username: userFound.username, role: userFound.role } ); //Genero un token (Ver en libs/jwt.js) con usuario encontrado.
 
@@ -129,7 +181,7 @@ const login = async (req, res) => { //Le agrege a la funcion async porque necesi
         res.cookie('token', token, {
             httpOnly: true,      // Evita que el frontend acceda a la cookie por JavaScript
             secure: process.env.NODE_ENV === "production", // Solo en HTTPS en producción
-            sameSite: "strict",  // Protege contra ataques CSRF
+            sameSite: "lax",     // Permite cookies en navegaciones de nivel superior (cross-site)
             path: "/",           // Se aplica a toda la app
             maxAge: 3600000      // Expira en 1 hora (opcional, depende de tu implementación)
         });
@@ -307,6 +359,8 @@ const profile = async (req, res) => {
         username: userFound.username,
         email: userFound.email,
         role: normalizeRole(userFound.role),
+        isActive: userFound.isActive,
+        pageAccess: userFound.pageAccess ? Object.fromEntries(userFound.pageAccess) : {},
         avatar: userFound.avatar || '',
         createdAt: userFound.createdAt,
         updatedAt: userFound.updatedAt
@@ -373,6 +427,8 @@ const getAdminUsers = async (req, res) => {
             email: user.email,
             role: normalizeRole(user.role),
             phone: user.phone || '',
+            isActive: user.isActive !== false,
+            pageAccess: user.pageAccess ? Object.fromEntries(user.pageAccess) : {},
             createdAt: user.createdAt,
             updatedAt: user.updatedAt
         })));
@@ -415,6 +471,8 @@ const createAdminUser = async (req, res) => {
             email: savedUser.email,
             role: normalizeRole(savedUser.role),
             phone: savedUser.phone || '',
+            isActive: savedUser.isActive !== false,
+            pageAccess: savedUser.pageAccess ? Object.fromEntries(savedUser.pageAccess) : {},
             createdAt: savedUser.createdAt,
             updatedAt: savedUser.updatedAt
         });
@@ -433,6 +491,23 @@ const updateAdminUser = async (req, res) => {
             return res.status(404).json({ message: 'Usuario no encontrado.' });
         }
 
+        const currentUser = await User.findById(req.user.id).select('role');
+        const currentRole = normalizeRole(currentUser.role);
+        const targetRole = normalizeRole(userToUpdate.role);
+
+        if (!await canEditUser(req.user.id, req.params.id, currentRole)) {
+            if (targetRole === 'superAdmin') {
+                return res.status(403).json({ message: 'No se puede editar al super administrador.' });
+            }
+            if (currentRole === 'admin' && targetRole === 'admin') {
+                return res.status(403).json({ message: 'No puedes editar a otro administrador.' });
+            }
+            if (req.user.id.toString() === req.params.id) {
+                return res.status(403).json({ message: 'No puedes editar tu propio usuario desde aquí.' });
+            }
+            return res.status(403).json({ message: 'No tienes permisos para editar este usuario.' });
+        }
+
         const { username, email, password, role, phone } = req.body;
 
         if (username) userToUpdate.username = username.trim();
@@ -448,6 +523,8 @@ const updateAdminUser = async (req, res) => {
             email: savedUser.email,
             role: normalizeRole(savedUser.role),
             phone: savedUser.phone || '',
+            isActive: savedUser.isActive !== false,
+            pageAccess: savedUser.pageAccess ? Object.fromEntries(savedUser.pageAccess) : {},
             createdAt: savedUser.createdAt,
             updatedAt: savedUser.updatedAt
         });
@@ -466,8 +543,21 @@ const deleteAdminUser = async (req, res) => {
             return res.status(404).json({ message: 'Usuario no encontrado.' });
         }
 
-        if (targetUser._id.toString() === req.user.id.toString()) {
-            return res.status(403).json({ message: 'No puedes eliminar tu propio usuario.' });
+        const currentUser = await User.findById(req.user.id).select('role');
+        const currentRole = normalizeRole(currentUser.role);
+        const targetRole = normalizeRole(targetUser.role);
+
+        if (!await canEditUser(req.user.id, req.params.id, currentRole)) {
+            if (targetRole === 'superAdmin') {
+                return res.status(403).json({ message: 'No se puede eliminar al super administrador.' });
+            }
+            if (currentRole === 'admin' && targetRole === 'admin') {
+                return res.status(403).json({ message: 'No puedes eliminar a otro administrador.' });
+            }
+            if (req.user.id.toString() === req.params.id) {
+                return res.status(403).json({ message: 'No puedes eliminar tu propio usuario.' });
+            }
+            return res.status(403).json({ message: 'No tienes permisos para eliminar este usuario.' });
         }
 
         await User.findByIdAndDelete(req.params.id);
@@ -477,10 +567,127 @@ const deleteAdminUser = async (req, res) => {
     }
 };
 
+const toggleUserAccess = async (req, res) => {
+    const isAdmin = await ensureAdminAccess(req, res);
+    if (!isAdmin) return;
+
+    const { id } = req.params;
+    const { isActive } = req.body;
+
+    try {
+        const targetUser = await User.findById(id);
+        if (!targetUser) {
+            return res.status(404).json({ message: 'Usuario no encontrado.' });
+        }
+
+        const currentUser = await User.findById(req.user.id).select('role');
+        const currentRole = normalizeRole(currentUser.role);
+        const targetRole = normalizeRole(targetUser.role);
+
+        if (targetRole === 'superAdmin') {
+            return res.status(403).json({ message: 'No se puede deshabilitar al super administrador.' });
+        }
+
+        if (currentRole === 'admin' && targetRole === 'admin') {
+            return res.status(403).json({ message: 'No puedes modificar a otro administrador.' });
+        }
+
+        if (req.user.id.toString() === id) {
+            return res.status(403).json({ message: 'No puedes deshabilitar tu propia cuenta.' });
+        }
+
+        targetUser.isActive = isActive !== undefined ? isActive : !targetUser.isActive;
+        await targetUser.save();
+
+        return res.json({
+            message: `Usuario ${targetUser.isActive ? 'habilitado' : 'deshabilitado'} correctamente.`,
+            user: {
+                id: targetUser._id,
+                username: targetUser.username,
+                email: targetUser.email,
+                role: normalizeRole(targetUser.role),
+                isActive: targetUser.isActive
+            }
+        });
+    } catch (error) {
+        return res.status(500).json({ message: error.message || 'No se pudo cambiar el acceso del usuario.' });
+    }
+};
+
+const togglePageAccess = async (req, res) => {
+    const isAdmin = await ensureAdminAccess(req, res);
+    if (!isAdmin) return;
+
+    const { id, page } = req.params;
+    const { access } = req.body;
+
+    console.log('[togglePageAccess] Request:', { id, page, access, body: req.body, accessType: typeof access });
+
+    try {
+        const targetUser = await User.findById(id);
+        if (!targetUser) {
+            return res.status(404).json({ message: 'Usuario no encontrado.' });
+        }
+
+        const currentUser = await User.findById(req.user.id).select('role');
+        const currentRole = normalizeRole(currentUser.role);
+        const targetRole = normalizeRole(targetUser.role);
+
+        if (targetRole === 'superAdmin') {
+            return res.status(403).json({ message: 'No se puede modificar el acceso del super administrador.' });
+        }
+
+        if (currentRole === 'admin' && targetRole === 'admin') {
+            return res.status(403).json({ message: 'No puedes modificar a otro administrador.' });
+        }
+
+        if (req.user.id.toString() === id) {
+            return res.status(403).json({ message: 'No puedes modificar tu propio acceso de página.' });
+        }
+
+        if (!targetUser.pageAccess) {
+            targetUser.pageAccess = new Map();
+        }
+
+        const currentAccess = targetUser.pageAccess.get(page) || { access: true, order: 0 };
+        console.log('[togglePageAccess] Current access (raw):', currentAccess, 'typeof:', typeof currentAccess);
+        
+        // Ensure we get the access value correctly (handles both plain object and Mongoose document)
+        const currentAccessValue = currentAccess.access !== undefined ? currentAccess.access : true;
+        const newAccessValue = access !== undefined ? access : !currentAccessValue;
+        
+        console.log('[togglePageAccess] Current access value:', currentAccessValue, 'New access value:', newAccessValue);
+        
+        // Create new object explicitly to avoid Mongoose document issues
+        const newAccessObj = { access: newAccessValue, order: currentAccess.order || 0 };
+        targetUser.pageAccess.set(page, newAccessObj);
+        targetUser.markModified('pageAccess');
+        await targetUser.save();
+
+        const updatedAccess = targetUser.pageAccess.get(page);
+        console.log('[togglePageAccess] Updated access (raw):', updatedAccess);
+
+        return res.json({
+            message: `Acceso a ${page} ${updatedAccess.access ? 'habilitado' : 'deshabilitado'} correctamente.`,
+            user: {
+                id: targetUser._id,
+                username: targetUser.username,
+                pageAccess: Object.fromEntries(targetUser.pageAccess)
+            }
+        });
+    } catch (error) {
+        return res.status(500).json({ message: error.message || 'No se pudo cambiar el acceso de la página.' });
+    }
+};
+
 //LOGOUT
 
 const logout = async (req, res) => {
     res.cookie("token", "", { //Estoy anulando la cookie token para hacer el logout.
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: "lax",
+        path: "/",
         expires: new Date(0),
     });
     return res.status(200).json({ message: "Logout" });
@@ -502,5 +709,7 @@ module.exports = {
     getAdminUsers,
     createAdminUser,
     updateAdminUser,
-    deleteAdminUser
+    deleteAdminUser,
+    toggleUserAccess,
+    togglePageAccess
 }

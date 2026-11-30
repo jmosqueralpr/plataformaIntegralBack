@@ -11,7 +11,9 @@ const {
     getAdminUsers,
     createAdminUser,
     updateAdminUser,
-    deleteAdminUser
+    deleteAdminUser,
+    toggleUserAccess,
+    togglePageAccess
 } = require('../controllers/auth.controller.js');
 const { authRequired } = require('../middlewares/validateToken.js');
 const router = express.Router(); //Con este router puedo crear las peticines.
@@ -40,5 +42,7 @@ router.get('/admin/users', authRequired, getAdminUsers);
 router.post('/admin/users', authRequired, createAdminUser);
 router.put('/admin/users/:id', authRequired, updateAdminUser);
 router.delete('/admin/users/:id', authRequired, deleteAdminUser);
+router.patch('/admin/users/:id/access', authRequired, toggleUserAccess);
+router.patch('/admin/users/:id/page-access/:page', authRequired, togglePageAccess);
 
 module.exports = router;

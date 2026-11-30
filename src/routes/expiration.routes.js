@@ -1,5 +1,6 @@
 const express = require('express');
 const { authRequired } = require('../middlewares/validateToken.js');
+const { verifyPageAccess } = require('../middlewares/verifyPageAccess.js');
 const { blockGuest } = require('../middlewares/guest.middleware.js');
 const {
   getExpirations,
@@ -17,16 +18,18 @@ const { createExpirationSchema } = require('../schemas/expiration.schema.js');
 
 const router = express.Router();
 
-router.get('/expirations', authRequired, getExpirations);
-router.get('/expirations/resumen', authRequired, getExpirationSummary);
-router.get('/expiration/:id', authRequired, getExpiration);
-router.post('/expiration', authRequired, blockGuest, validateSchema(createExpirationSchema), createExpiration);
-router.delete('/expiration/:id', authRequired, blockGuest, deleteExpiration);
-router.put('/expiration/:id', authRequired, blockGuest, updateExpiration);
-router.patch('/expiration/:id', authRequired, blockGuest, updateExpiration);
+const pageMiddleware = verifyPageAccess('expirationTracker');
+
+router.get('/expirations', authRequired, pageMiddleware, getExpirations);
+router.get('/expirations/resumen', authRequired, pageMiddleware, getExpirationSummary);
+router.get('/expiration/:id', authRequired, pageMiddleware, getExpiration);
+router.post('/expiration', authRequired, pageMiddleware, blockGuest, validateSchema(createExpirationSchema), createExpiration);
+router.delete('/expiration/:id', authRequired, pageMiddleware, blockGuest, deleteExpiration);
+router.put('/expiration/:id', authRequired, pageMiddleware, blockGuest, updateExpiration);
+router.patch('/expiration/:id', authRequired, pageMiddleware, blockGuest, updateExpiration);
 
 // Preferencias de notificación
-router.get('/users/me/notification-preferences', authRequired, getNotificationPreferences);
-router.put('/users/me/notification-preferences', authRequired, updateNotificationPreferences);
+router.get('/users/me/notification-preferences', authRequired, pageMiddleware, getNotificationPreferences);
+router.put('/users/me/notification-preferences', authRequired, pageMiddleware, updateNotificationPreferences);
 
 module.exports = router;

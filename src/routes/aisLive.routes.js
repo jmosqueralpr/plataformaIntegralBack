@@ -1,5 +1,6 @@
 const express = require('express');
-const { authRequired } = require('../middlewares/validateToken');
+const { authRequired } = require('../middlewares/validateToken.js');
+const { verifyPageAccess } = require('../middlewares/verifyPageAccess.js');
 const {
   connectAisFeed,
   disconnectAisFeed,
@@ -8,16 +9,18 @@ const {
 
 const router = express.Router();
 
-router.get('/ais/live', authRequired, (req, res) => {
+const pageMiddleware = verifyPageAccess('aisLive');
+
+router.get('/ais/live', authRequired, pageMiddleware, (req, res) => {
   res.json(getAisLiveSnapshot());
 });
 
-router.post('/ais/connect', authRequired, (req, res) => {
+router.post('/ais/connect', authRequired, pageMiddleware, (req, res) => {
   const { host, port } = req.body || {};
   res.json(connectAisFeed(host, port));
 });
 
-router.post('/ais/disconnect', authRequired, (req, res) => {
+router.post('/ais/disconnect', authRequired, pageMiddleware, (req, res) => {
   res.json(disconnectAisFeed());
 });
 

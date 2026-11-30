@@ -1,6 +1,8 @@
 const express = require('express');
 const multer = require('multer');
 const path = require('path');
+const { authRequired } = require('../middlewares/validateToken.js');
+const { verifyPageAccess } = require('../middlewares/verifyPageAccess.js');
 const router = express.Router();
 const { decodeMGE8Lines } = require('./mge8Decoder');
 
@@ -9,6 +11,8 @@ const upload = multer({
   storage: multer.memoryStorage(),
   limits: { fileSize: maxFileSize, files: 1 },
 });
+
+const pageMiddleware = verifyPageAccess('verificadorMGE8');
 
 const parseUpload = (req, res, next) => {
   upload.single('file')(req, res, (error) => {
@@ -25,7 +29,7 @@ const parseUpload = (req, res, next) => {
   });
 };
 
-router.post('/decode-mge8', parseUpload, (req, res) => {
+router.post('/decode-mge8', authRequired, pageMiddleware, parseUpload, (req, res) => {
   try {
     let lines;
     let fileName = null;
@@ -57,7 +61,7 @@ router.post('/decode-mge8', parseUpload, (req, res) => {
   }
 });
 
-router.post('/export-mge8-mmsi', parseUpload, (req, res) => {
+router.post('/export-mge8-mmsi', authRequired, pageMiddleware, parseUpload, (req, res) => {
   try {
     if (!req.file) {
       return res.status(400).json({ message: 'Seleccioná un archivo TXT para exportar.' });
