@@ -10,7 +10,8 @@ const {
   deleteExpiration,
   getExpirationSummary,
   getNotificationPreferences,
-  updateNotificationPreferences
+  updateNotificationPreferences,
+  sendTestExpirationEmail
 } = require('../controllers/expiration.controller.js');
 
 const { validateSchema } = require('../middlewares/validator.middleware.js');
@@ -29,7 +30,10 @@ router.put('/expiration/:id', authRequired, pageMiddleware, blockGuest, updateEx
 router.patch('/expiration/:id', authRequired, pageMiddleware, blockGuest, updateExpiration);
 
 // Preferencias de notificación
-router.get('/users/me/notification-preferences', authRequired, pageMiddleware, getNotificationPreferences);
-router.put('/users/me/notification-preferences', authRequired, pageMiddleware, updateNotificationPreferences);
+router.get('/users/me/notification-preferences', authRequired, getNotificationPreferences);
+router.put('/users/me/notification-preferences', authRequired, updateNotificationPreferences);
+
+// Prueba de notificación por correo (toma cualquier vencimiento)
+router.post('/notifications/test-email', authRequired, blockGuest, sendTestExpirationEmail);
 
 module.exports = router;

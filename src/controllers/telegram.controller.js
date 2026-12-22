@@ -1,6 +1,7 @@
 const bot = require('../services/telegram/telegram'); // instancia del bot
 const User = require('../models/user.model'); // modelo del usuario
 const crypto = require('crypto');
+const { sendTestEmail } = require('../services/email/email.service');
 
 const MAX_TELEGRAM_MESSAGE_LENGTH = 4096;
 const MAX_SELECTED_RECIPIENTS = 1000;
@@ -43,6 +44,41 @@ const createTelegramLinkCode = async (req, res) => {
   } catch (error) {
     console.error('Error al generar código de vinculación de Telegram:', error);
     return res.status(500).json({ message: 'No se pudo generar el código de vinculación.' });
+  }
+};
+
+const sendTestNotifications = async (req, res) => {
+  try {
+    const user = await User.findById(req.user.id)
+      .select('email telegramChatId')
+      .lean();
+    if (!user) {
+      return res.status(404).json({ message: 'Usuario no encontrado.' });
+    }
+
+    const message = 'Prueba de notificaciones';
+    const results = {
+      email: await sendTestEmail(user, message),
+      telegram: { success: false }
+    };
+
+    if (!user.telegramChatId) {
+      results.telegram.reason = 'telegram_not_linked';
+    } else {
+      try {
+        await bot.sendMessage(user.telegramChatId, message);
+        results.telegram.success = true;
+      } catch (error) {
+        console.error(`No se pudo enviar la prueba de Telegram a ${req.user.username}:`, error.message);
+        results.telegram.error = error.message;
+      }
+    }
+
+    const anySent = results.email.success || results.telegram.success;
+    return res.status(anySent ? 200 : 502).json({ message, results });
+  } catch (error) {
+    console.error('Error al probar las notificaciones:', error.message);
+    return res.status(500).json({ message: 'No se pudieron probar las notificaciones.' });
   }
 };
 
@@ -135,5 +171,6 @@ const telegramURLResponse = async (req, res) => {
 module.exports = {
   telegramURLResponse,
   createTelegramLinkCode,
-  getTelegramMessageRecipients
+  getTelegramMessageRecipients,
+  sendTestNotifications
 };

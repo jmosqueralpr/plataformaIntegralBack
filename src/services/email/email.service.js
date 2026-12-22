@@ -1,7 +1,16 @@
 const nodemailer = require('nodemailer');
+const path = require('path');
 
 let transporter = null;
 let isMock = false;
+
+function getCompanyLogoAttachment() {
+  return {
+    filename: 'DYBLogo.jpg',
+    path: path.join(__dirname, 'DYBLogo.jpg'),
+    cid: 'dyb-company-logo'
+  };
+}
 
 function initializeTransporter() {
   const { SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_PASS, EMAIL_FROM } = process.env;
@@ -28,10 +37,8 @@ function initializeTransporter() {
   transporter.verify((error) => {
     if (error) {
       console.error('[EMAIL] Error verificando transporter:', error.message);
-      isMock = true;
     } else {
       console.log('[EMAIL] Transporter listo para envío real');
-      isMock = false;
     }
   });
 
@@ -83,6 +90,7 @@ ${reminderType === 'onExpiration' ? 'Esta tarea ya ha vencido.' : `Quedan ${days
 Revisá la plataforma para gestionar el vencimiento.
 
 ---
+Dragados y Balizamientos
 Plataforma Integral - Sistema de Alertas
   `.trim();
 
@@ -106,6 +114,9 @@ Plataforma Integral - Sistema de Alertas
 </head>
 <body>
   <div class="container">
+    <div style="text-align:center; padding: 4px 0 20px;">
+      <img src="cid:dyb-company-logo" alt="Dragados y Balizamientos" width="300" style="display:block; width:100%; max-width:300px; height:auto; margin:0 auto;" />
+    </div>
     <div class="header">
       <div class="title">${subject}</div>
     </div>
@@ -117,13 +128,20 @@ Plataforma Integral - Sistema de Alertas
     </div>
     <p>${reminderType === 'onExpiration' ? 'Esta tarea ya ha vencido.' : `Quedan ${daysBefore} días para el vencimiento.`}</p>
     <p style="text-align:center; margin:24px 0;"><a href="${process.env.ORIGIN_URL || 'https://plataformaintegral.netlify.app'}/expirations" class="btn">Ver en plataforma</a></p>
-    <div class="footer">Plataforma Integral - Sistema de Alertas Automáticas</div>
+    <div class="footer">Dragados y Balizamientos · Plataforma Integral - Sistema de Alertas Automáticas</div>
   </div>
 </body>
 </html>
   `.trim();
 
-  return { from, to: user.email, subject, text, html };
+  return {
+    from,
+    to: user.email,
+    subject,
+    text,
+    html,
+    attachments: [getCompanyLogoAttachment()]
+  };
 }
 
 async function sendExpirationEmail(user, expiration, reminderType, daysBefore = 0) {
@@ -148,6 +166,43 @@ async function sendExpirationEmail(user, expiration, reminderType, daysBefore = 
   }
 }
 
+async function sendTestEmail(user, message) {
+  if (!user?.email) {
+    return { success: false, reason: 'no_email' };
+  }
+
+  const activeTransporter = getTransporter();
+  if (isMock || !activeTransporter) {
+    console.log('[EMAIL MOCK] Prueba no enviada; SMTP no está configurado para', user.email);
+    return { success: false, mock: true, reason: 'smtp_not_configured' };
+  }
+
+  try {
+    const html = `
+      <div style="font-family:Arial,sans-serif; color:#1f2937; text-align:center; padding:24px;">
+        <p style="font-size:16px; margin:0 0 24px;">${message}</p>
+        <table role="presentation" width="100%" border="0" cellpadding="0" cellspacing="0">
+          <tr><td height="160" style="height:160px; line-height:160px; font-size:1px;">&nbsp;</td></tr>
+        </table>
+        <img src="cid:dyb-company-logo" alt="Dragados y Balizamientos" width="300" style="display:block; width:100%; max-width:300px; height:auto; margin:0 auto;" />
+      </div>
+    `.trim();
+    const info = await activeTransporter.sendMail({
+      from: process.env.EMAIL_FROM || 'Plataforma Integral <noreply@plataformaintegral.com>',
+      to: user.email,
+      subject: message,
+      text: `${message}\n\nDragados y Balizamientos`,
+      html,
+      attachments: [getCompanyLogoAttachment()]
+    });
+    console.log('[EMAIL] Prueba enviada:', info.messageId, '→', user.email);
+    return { success: true, messageId: info.messageId };
+  } catch (error) {
+    console.error('[EMAIL] Error enviando prueba:', error.message);
+    return { success: false, error: error.message };
+  }
+}
+
 async function notifyUser(user, expiration, reminderType, daysBefore, channels = ['telegram', 'email']) {
   const results = { telegram: false, email: false };
 
@@ -163,6 +218,7 @@ initializeTransporter();
 
 module.exports = {
   sendExpirationEmail,
+  sendTestEmail,
   notifyUser,
   initializeTransporter,
   getTransporter

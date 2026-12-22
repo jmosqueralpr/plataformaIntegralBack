@@ -160,7 +160,8 @@ const getExpirationSummary = async (req, res) => {
 const getNotificationPreferences = async (req, res) => {
   try {
     const user = await User.findOne({ username: req.user.username }).select('notificationPreferences');
-    const prefs = user?.notificationPreferences || { telegram: true, email: false };
+    if (!user) return res.status(404).json({ message: 'Usuario no encontrado' });
+    const prefs = user.notificationPreferences || { telegram: true, email: true };
     res.json(prefs);
   } catch (error) {
     console.error('Error al obtener preferencias:', error);
@@ -172,23 +173,61 @@ const getNotificationPreferences = async (req, res) => {
 const updateNotificationPreferences = async (req, res) => {
   try {
     const { telegram, email } = req.body;
+    const updates = {};
+    if (typeof telegram === 'boolean') updates['notificationPreferences.telegram'] = telegram;
+    if (typeof email === 'boolean') updates['notificationPreferences.email'] = email;
+
+    if (!Object.keys(updates).length) {
+      return res.status(400).json({ message: 'Indicá al menos una preferencia válida' });
+    }
+
     const user = await User.findOneAndUpdate(
       { username: req.user.username },
-      { 
-        $set: { 
-          notificationPreferences: {
-            telegram: telegram ?? true,
-            email: email ?? false
-          }
-        }
-      },
-      { new: true }
+      { $set: updates },
+      { new: true, runValidators: true }
     ).select('notificationPreferences');
-    
-    res.json(user?.notificationPreferences || { telegram: true, email: false });
+
+    if (!user) return res.status(404).json({ message: 'Usuario no encontrado' });
+    res.json(user.notificationPreferences || { telegram: true, email: true });
   } catch (error) {
     console.error('Error al actualizar preferencias:', error);
     res.status(500).json({ message: 'Error al actualizar preferencias' });
+  }
+};
+
+const { sendExpirationEmail } = require('../services/email/email.service');
+
+// POST - Enviar un correo de prueba tomando cualquier vencimiento existente
+const sendTestExpirationEmail = async (req, res) => {
+  try {
+    const user = await User.findOne({ username: req.user.username });
+    if (!user) return res.status(404).json({ message: 'Usuario no encontrado' });
+    if (!user.email) return res.status(400).json({ message: 'No tenés un email cargado para probar' });
+
+    const expiration = await Expiration.findOne().sort({ createdAt: -1 });
+    if (!expiration) {
+      return res.status(404).json({ message: 'No hay vencimientos cargados para probar' });
+    }
+
+    const result = await sendExpirationEmail(user, expiration, 'tenDaysBefore', 10);
+
+    if (!result.success) {
+      return res.status(500).json({
+        message: 'No se pudo enviar el correo de prueba',
+        detail: result.error || result.reason || 'error_desconocido'
+      });
+    }
+
+    res.json({
+      message: result.mock ? 'Correo de prueba generado en modo MOCK' : 'Correo de prueba enviado',
+      to: user.email,
+      task: expiration.title,
+      mock: Boolean(result.mock),
+      messageId: result.messageId || null
+    });
+  } catch (error) {
+    console.error('Error al enviar correo de prueba:', error);
+    res.status(500).json({ message: 'Error al enviar el correo de prueba' });
   }
 };
 
@@ -200,7 +239,8 @@ module.exports = {
   deleteExpiration,
   getExpirationSummary,
   getNotificationPreferences,
-  updateNotificationPreferences
+  updateNotificationPreferences,
+  sendTestExpirationEmail
 };
 
 
