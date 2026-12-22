@@ -14,6 +14,7 @@ const telegramRoutes = require('./routes/telegram.routes.js');
 const mge8Routes = require('./routes/mge8.routes.js');
 const aisLiveRoutes = require('./routes/aisLive.routes.js');
 const baseRoutes = require('./routes/base.routes.js');
+const basePhotoRoutes = require('./routes/basePhoto.routes.js');
 const baseAnualRoutes = require('./routes/baseAnual.routes.js');
 const baseEventRoutes = require('./routes/baseEvento.routes.js');
 
@@ -78,6 +79,8 @@ app.use('/api', mge8Routes); //Rutas para cargar archivos de AIS y luego decodif
 app.use('/api', aisLiveRoutes);
 
 app.use('/api', baseRoutes); //Rutas para cargar información estática de las bases
+
+app.use('/api', basePhotoRoutes); //Rutas para administrar fotos de las bases AIS
 
 app.use('/api', baseAnualRoutes); //Rutas para cargar información anual de las bases
 

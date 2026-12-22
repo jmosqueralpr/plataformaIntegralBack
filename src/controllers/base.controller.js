@@ -1,5 +1,6 @@
 const Base = require('../models/base.model.js');
 const BaseAnual = require('../models/baseAnual.model.js');
+const { removeStoredPhoto } = require('../services/basePhotoStorage.js');
 
 // GET ALL BASES
 const getBases = async (req, res) => {
@@ -72,12 +73,23 @@ const updateBase = async (req, res) => {
 // DELETE BASE
 const deleteBase = async (req, res) => {
   try {
-    const base = await Base.findByIdAndDelete(req.params.id);
+    const base = await Base.findById(req.params.id).select('+photos');
     if (!base) {
       return res.status(404).json({ message: 'Base no encontrada' });
     }
+
+    await Base.findByIdAndDelete(req.params.id);
+    for (const photo of base.photos || []) {
+      try {
+        await removeStoredPhoto(photo.filename);
+      } catch (error) {
+        console.error(`No se pudo limpiar la foto ${photo.filename} al eliminar la base:`, error.message);
+      }
+    }
+
     res.json(base);
   } catch (error) {
+    console.error('Error eliminando base:', error);
     res.status(500).json({ message: 'Error eliminando base' });
   }
 };
