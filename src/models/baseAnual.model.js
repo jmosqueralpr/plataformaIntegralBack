@@ -37,9 +37,23 @@ const baseAnualSchema = new mongoose.Schema({
     type: [a_enviarSchema],
     default: []
   },
+  estado_campania: {
+    type: String,
+    enum: ['planificada', 'enviada', 'recibida', 'cerrada']
+  },
   enviado: {
     type: Boolean,
     default: false
+  },
+  fecha_envio: {
+    type: Date
+  },
+  referencia_envio: {
+    type: String,
+    trim: true
+  },
+  fecha_recepcion: {
+    type: Date
   },
   tareas_ejecutadas: {
     type: String

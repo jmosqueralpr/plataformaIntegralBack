@@ -10,6 +10,11 @@ const a_enviarItemSchema = z.object({
   preparado: z.boolean().default(false)
 });
 
+const optionalDateSchema = z.preprocess(
+  (value) => (value === '' || value === null ? undefined : value),
+  z.coerce.date().optional()
+);
+
 function normalizeAEnviar(val) {
   if (!val) return [];
   if (Array.isArray(val)) return val;
@@ -36,7 +41,11 @@ const createBaseAnualSchema = z.object({
 
   necesidades_campania: z.string().optional(),
   a_enviar: z.union([z.array(a_enviarItemSchema), z.string()]).optional().transform(normalizeAEnviar).default([]),
+  estado_campania: z.enum(['planificada', 'enviada', 'recibida', 'cerrada']).optional(),
   enviado: z.boolean().optional(),
+  fecha_envio: optionalDateSchema,
+  referencia_envio: z.string().trim().max(200).optional(),
+  fecha_recepcion: optionalDateSchema,
   tareas_ejecutadas: z.string().optional(),
   tareas_pendientes: z.string().optional(),
 

@@ -34,6 +34,9 @@ const createBaseAnual = async (req, res) => {
       ...req.body,
       a_enviar: normalizeAEnviar(req.body.a_enviar)
     };
+    if (Object.prototype.hasOwnProperty.call(req.body, 'elementos_entregados')) {
+      body.elementos_entregados = normalizeAEnviar(req.body.elementos_entregados);
+    }
     const nuevoRegistro = new BaseAnual(body);
     const saved = await nuevoRegistro.save();
     res.status(201).json(saved);
@@ -50,14 +53,17 @@ const createBaseAnual = async (req, res) => {
 // UPDATE
 const updateBaseAnual = async (req, res) => {
   try {
-    const body = {
-      ...req.body,
-      a_enviar: normalizeAEnviar(req.body.a_enviar)
-    };
+    const body = { ...req.body };
+    if (Object.prototype.hasOwnProperty.call(req.body, 'a_enviar')) {
+      body.a_enviar = normalizeAEnviar(req.body.a_enviar);
+    }
+    if (Object.prototype.hasOwnProperty.call(req.body, 'elementos_entregados')) {
+      body.elementos_entregados = normalizeAEnviar(req.body.elementos_entregados);
+    }
     const registro = await BaseAnual.findByIdAndUpdate(
       req.params.id,
       body,
-      { new: true }
+      { new: true, runValidators: true }
     );
 
     if (!registro) {
