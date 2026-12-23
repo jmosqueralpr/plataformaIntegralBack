@@ -9,6 +9,7 @@ const authRoutes = require('./routes/auth.routes.js');
 const taskRoutes = require('./routes/task.routes.js');
 const expirationRoutes = require('./routes/expiration.routes.js');
 const userConfigurationRoutes = require('./routes/userConfiguration.routes.js');
+const resourceLinkRoutes = require('./routes/resourceLink.routes.js');
 const solutionRoutes = require('./routes/solution.routes.js');
 const telegramRoutes = require('./routes/telegram.routes.js');
 const mge8Routes = require('./routes/mge8.routes.js');
@@ -72,6 +73,7 @@ app.use('/api', expirationRoutes); //Rutas del modulo de vencimientos.
 app.use('/api', solutionRoutes); //Hago que las rutas de solution se accedan atneponiendo /api
 
 app.use('/api', userConfigurationRoutes); //Hago que las rutas userConfiguration se accedan anteponiendo /api.
+app.use('/api', resourceLinkRoutes);
 
 app.use('/api', telegramRoutes); //Rutas de telegram para enviar un mensaje desde la web.
 
