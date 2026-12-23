@@ -63,6 +63,9 @@ const baseSchema = new mongoose.Schema({
   },
   descripcion_ais_tx: {
     type: String
+  },
+  informacion_general_actualizada_en: {
+    type: Date
   }
 }, {
   timestamps: true

@@ -30,7 +30,10 @@ const getBase = async (req, res) => {
 const createBase = async (req, res) => {
   try {
     // 1️⃣ Crear la base
-    const newBase = new Base(req.body);
+    const newBase = new Base({
+      ...req.body,
+      informacion_general_actualizada_en: new Date()
+    });
     const savedBase = await newBase.save();
 
     // 2️⃣ Crear campaña inicial (año actual)
@@ -56,7 +59,10 @@ const createBase = async (req, res) => {
 // UPDATE BASE
 const updateBase = async (req, res) => {
   try {
-    const base = await Base.findByIdAndUpdate(req.params.id, req.body, {
+    const base = await Base.findByIdAndUpdate(req.params.id, {
+      ...req.body,
+      informacion_general_actualizada_en: new Date()
+    }, {
       new: true
     });
 
