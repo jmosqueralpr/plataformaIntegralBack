@@ -7,6 +7,7 @@ require('dotenv').config(); //Para cargar las variables de entorno
 
 const authRoutes = require('./routes/auth.routes.js');
 const taskRoutes = require('./routes/task.routes.js');
+const taskPhotoRoutes = require('./routes/taskPhoto.routes.js');
 const expirationRoutes = require('./routes/expiration.routes.js');
 const userConfigurationRoutes = require('./routes/userConfiguration.routes.js');
 const resourceLinkRoutes = require('./routes/resourceLink.routes.js');
@@ -67,6 +68,7 @@ app.use(express.json());  //Para que express pueda entender los datos json que e
 app.use( '/api', authRoutes); //Uso las rutas de autentificación. Hago que todas las rutas de authRoutes se deban acceder agregando /api.
 
 app.use('/api', taskRoutes); //Hago que las rutas de task se accedan anteponiendo /api.
+app.use('/api', taskPhotoRoutes);
 
 app.use('/api', expirationRoutes); //Rutas del modulo de vencimientos.
 

@@ -1,5 +1,29 @@
 const mongoose = require('mongoose');
 
+const taskPhotoSchema = new mongoose.Schema({
+  filename: {
+    type: String,
+    required: true
+  },
+  originalName: {
+    type: String,
+    required: true
+  },
+  mimeType: {
+    type: String,
+    enum: ['image/jpeg', 'image/png', 'image/webp'],
+    required: true
+  },
+  size: {
+    type: Number,
+    required: true
+  },
+  createdAt: {
+    type: Date,
+    default: Date.now
+  }
+});
+
 const taskSchema = new mongoose.Schema({
   title: { type: String, required: true },
   description: { type: String, required: true },
@@ -25,6 +49,11 @@ const taskSchema = new mongoose.Schema({
     type: String,
     required: true
   }],
+  photos: {
+    type: [taskPhotoSchema],
+    default: [],
+    select: false
+  },
   creator: {
     type: String,
     required: true

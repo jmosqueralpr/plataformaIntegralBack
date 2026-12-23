@@ -1,4 +1,5 @@
 const Task = require('../models/task.model.js');
+const { removeStoredTaskPhoto } = require('../services/taskPhotoStorage.js');
 
 //FIND TASKS
 const getTasks = async (req, res) => {
@@ -10,7 +11,7 @@ const getTasks = async (req, res) => {
               { creator: req.user.username },
               { assignedTo: req.user.username }
           ]
-      })/*.populate('user')*/;
+      }).select('+photos')/*.populate('user')*/;
 
       console.log("Estas son las tasks:", tasks);
       res.json(tasks);
@@ -110,7 +111,7 @@ const getTask = async (req, res) => {
     //Con esto voy a devolver la tarea:
 
     try{
-        const task = await Task.findById(req.params.id).populate('user');
+        const task = await Task.findById(req.params.id).select('+photos').populate('user');
         if (!task) {
             return res.status(404).json({ messaje: 'Task not found' });
         }
@@ -121,18 +122,41 @@ const getTask = async (req, res) => {
 };
 //DELETE
 const deleteTask = async (req, res) => {
-    const task = await Task.findByIdAndDelete(req.params.id); //Busco y elimino. Devuelve la tarea eliminada.
-    if (!task) return res.status(404).json({ message: 'Task no found'}); //Si no encuentro tarea retorno un mensaje.
-    res.json(task); //Devuelvo la tarea que acabo de eliminar.
+    try {
+        const task = await Task.findByIdAndDelete(req.params.id).select('+photos');
+        if (!task) return res.status(404).json({ message: 'Task no found'});
+
+        const cleanupWarnings = [];
+        for (const photo of task.photos || []) {
+            try {
+                await removeStoredTaskPhoto(photo.filename);
+            } catch (error) {
+                console.error(`No se pudo limpiar la imagen ${photo.filename} al eliminar la tarea:`, error.message);
+                cleanupWarnings.push(photo.filename);
+            }
+        }
+
+        return res.json({
+            ...task.toObject(),
+            cleanupWarning: cleanupWarnings.length
+                ? 'La tarea se eliminó, pero algunas imágenes no se pudieron borrar del disco.'
+                : undefined
+        });
+    } catch (error) {
+        console.error('Error al eliminar tarea:', error);
+        return res.status(500).json({ message: 'No se pudo eliminar la tarea.' });
+    }
 };
 //UPDATE
 const updateTask = async (req, res) => {
     console.log("Vista de Task a actualizar");
     console.log(req.body);
-    const task = await Task.findByIdAndUpdate(req.params.id, req.body, {
+    const updates = { ...req.body };
+    delete updates.photos;
+    const task = await Task.findByIdAndUpdate(req.params.id, updates, {
       new: true,
       runValidators: true
-    });
+    }).select('+photos');
     
   
     if (!task)
