@@ -33,6 +33,16 @@ if (!token) {
 
 const bot = new TelegramBot(token, { polling: true });
 
+bot.setMyCommands([
+  { command: 'start', description: 'Abrir el menú principal' },
+  { command: 'help', description: 'Ver la ayuda del bot' },
+  { command: 'cancel', description: 'Cancelar la acción actual' },
+  { command: 'perfil', description: 'Ver mi perfil' },
+  { command: 'vincular', description: 'Vincular mi cuenta' }
+]).catch((error) => {
+  console.error('No se pudo registrar el menú de comandos de Telegram:', error.message);
+});
+
 bot.on('polling_error', (error) => {
   console.error('Telegram polling error:', error.message);
 });
@@ -211,6 +221,23 @@ function mostrarSubmenu(chatId, messageId, menuName) {
     chat_id: chatId,
     message_id: messageId,
     reply_markup: { inline_keyboard: menu }
+  });
+}
+
+function sendCancelablePrompt(chatId, text, options = {}) {
+  const { reply_markup: replyMarkup = {}, ...messageOptions } = options;
+  const inlineKeyboard = Array.isArray(replyMarkup.inline_keyboard)
+    ? replyMarkup.inline_keyboard
+    : [];
+  return bot.sendMessage(chatId, text, {
+    ...messageOptions,
+    reply_markup: {
+      ...replyMarkup,
+      inline_keyboard: [
+        ...inlineKeyboard,
+        [{ text: '✖️ Cancelar', callback_data: 'cancel_flow' }]
+      ]
+    }
   });
 }
 
@@ -594,6 +621,31 @@ function clearPendingFlows(chatId) {
   userSessions.delete(chatId);
 }
 
+async function cancelPendingFlow(chatId, messageId) {
+  clearPendingFlows(chatId);
+  const user = await User.findOne({ telegramChatId: String(chatId) }).select('_id').lean();
+  const message = '🔄 Se canceló la acción actual. ¿Qué te gustaría hacer?';
+
+  if (user) return mostrarMenu(chatId, message, messageId);
+
+  const options = {
+    reply_markup: {
+      inline_keyboard: [[{ text: 'ℹ️ Cómo volver a vincular', callback_data: 'registrar_chatid' }]]
+    }
+  };
+  if (messageId) {
+    return bot.editMessageText(
+      `${message}\nCuando quieras, enviá /vincular para empezar de nuevo.`,
+      { chat_id: chatId, message_id: messageId, ...options }
+    );
+  }
+  return bot.sendMessage(
+    chatId,
+    `${message}\nCuando quieras, enviá /vincular para empezar de nuevo.`,
+    options
+  );
+}
+
 async function sendTaskSummary(chatId, username) {
   const taskFilter = { $or: [{ assignedTo: username }, { creator: username }] };
   const [total, pending, inProgress, finished, tasks] = await Promise.all([
@@ -688,7 +740,7 @@ bot.onText(/\/vincular/, async (msg) => {
   }
   return withPersistentChatState(chatId, async () => {
     pendingLinkCodes.set(chatId, true);
-    return bot.sendMessage(chatId, 'Pegá el código de un solo uso generado desde tu perfil en la plataforma. Vence en 10 minutos.');
+    return sendCancelablePrompt(chatId, 'Pegá el código de un solo uso generado desde tu perfil en la plataforma. Vence en 10 minutos.');
   });
 });
 
@@ -717,8 +769,7 @@ bot.onText(/\/help/, async (msg) => {
 bot.onText(/\/cancel/, async (msg) => {
   const chatId = msg.chat.id;
   return withPersistentChatState(chatId, async () => {
-    clearPendingFlows(chatId);
-    return mostrarMenu(chatId, '🔄 Se canceló la acción actual. ¿Qué te gustaría hacer?');
+    return cancelPendingFlow(chatId);
   });
 });
 
@@ -852,7 +903,7 @@ bot.on('message', async (msg) => {
 
     if (pendingLinkCodes.has(chatId)) {
       if (msg.chat.type !== 'private') {
-        return bot.sendMessage(chatId, 'Por seguridad, enviá el código en un chat privado con el bot.');
+        return sendCancelablePrompt(chatId, 'Por seguridad, enviá el código en un chat privado con el bot.');
       }
 
       const codeHash = crypto.createHash('sha256').update(text.replace(/\s+/g, '').toUpperCase()).digest('hex');
@@ -862,7 +913,7 @@ bot.on('message', async (msg) => {
       }).select('+telegramLinkTokenHash +telegramLinkTokenExpiresAt');
 
       if (!user) {
-        return bot.sendMessage(chatId, '❌ El código no es válido o venció. Generá uno nuevo desde la plataforma.');
+        return sendCancelablePrompt(chatId, '❌ El código no es válido o venció. Generá uno nuevo desde la plataforma.');
       }
 
       const chatAlreadyLinked = await User.findOne({
@@ -907,7 +958,7 @@ bot.on('message', async (msg) => {
         draft.title = text;
         draft.step = 'description';
         pendingTaskDrafts.set(chatId, draft);
-        return bot.sendMessage(chatId, '📝 Ingresá la descripción de la tarea:');
+        return sendCancelablePrompt(chatId, '📝 Ingresá la descripción de la tarea:');
       }
 
       if (draft.step === 'description') {
@@ -935,42 +986,42 @@ bot.on('message', async (msg) => {
       if (draft.step === 'priority') {
         const priorities = { baja: 'Baja', media: 'Media', alta: 'Alta', urgente: 'Urgente' };
         const importance = priorities[text.toLowerCase()];
-        if (!importance) return bot.sendMessage(chatId, '❌ Prioridad inválida. Elegí Baja, Media, Alta o Urgente.');
+        if (!importance) return sendCancelablePrompt(chatId, '❌ Prioridad inválida. Elegí Baja, Media, Alta o Urgente.');
         draft.importance = importance;
         draft.step = 'date';
         pendingTaskDrafts.set(chatId, draft);
-        return bot.sendMessage(chatId, '📅 Ingresá la fecha de vencimiento (AAAA-MM-DD):');
+        return sendCancelablePrompt(chatId, '📅 Ingresá la fecha de vencimiento (AAAA-MM-DD):');
       }
 
       if (draft.step === 'date') {
         if (!isTodayOrFuture(text)) {
-          return bot.sendMessage(chatId, '❌ Fecha inválida o anterior a hoy. Usá AAAA-MM-DD.');
+          return sendCancelablePrompt(chatId, '❌ Fecha inválida o anterior a hoy. Usá AAAA-MM-DD.');
         }
         draft.notifyAssignedDate = text;
         draft.step = 'time';
         pendingTaskDrafts.set(chatId, draft);
-        return bot.sendMessage(chatId, '⏰ Ingresá la hora (HH:mm), o enviá - para usar 10:00.');
+        return sendCancelablePrompt(chatId, '⏰ Ingresá la hora (HH:mm), o enviá - para usar 10:00.');
       }
 
       if (draft.step === 'time') {
         if (text !== '-' && !isValidTime(text)) {
-          return bot.sendMessage(chatId, '❌ Hora inválida. Usá HH:mm (por ejemplo 09:30) o - para 10:00.');
+          return sendCancelablePrompt(chatId, '❌ Hora inválida. Usá HH:mm (por ejemplo 09:30) o - para 10:00.');
         }
         draft.notifyAssignedTime = text === '-' ? '10:00' : text;
         draft.step = 'assignees';
         pendingTaskDrafts.set(chatId, draft);
-        return bot.sendMessage(chatId, '👥 Ingresá usuarios asignados separados por coma, o - para asignártela a vos.');
+        return sendCancelablePrompt(chatId, '👥 Ingresá usuarios asignados separados por coma, o - para asignártela a vos.');
       }
 
       if (draft.step === 'assignees') {
         const assignedTo = await resolveAssignedUsers(text, user.username);
         if (!assignedTo) {
-          return bot.sendMessage(chatId, '❌ No encontré todos esos usuarios. Ingresá sus nombres exactos separados por coma, o - para asignártela a vos.');
+          return sendCancelablePrompt(chatId, '❌ No encontré todos esos usuarios. Ingresá sus nombres exactos separados por coma, o - para asignártela a vos.');
         }
         draft.assignedTo = assignedTo;
         draft.step = 'whatsapp';
         pendingTaskDrafts.set(chatId, draft);
-        return bot.sendMessage(chatId, '📲 Avisos por WhatsApp: 0 ninguno, 1 creador, 2 asignados, 3 ambos.');
+        return sendCancelablePrompt(chatId, '📲 Avisos por WhatsApp: 0 ninguno, 1 creador, 2 asignados, 3 ambos.');
       }
 
       if (draft.step === 'whatsapp') {
@@ -982,7 +1033,7 @@ bot.on('message', async (msg) => {
         };
         const selectedOption = whatsappOptions[text];
         if (!selectedOption) {
-          return bot.sendMessage(chatId, '❌ Elegí 0, 1, 2 o 3 para configurar los avisos.');
+          return sendCancelablePrompt(chatId, '❌ Elegí 0, 1, 2 o 3 para configurar los avisos.');
         }
         [draft.sendWhatsAppOwner, draft.sendWhatsAppAssignedTo] = selectedOption;
         draft.step = 'confirm';
@@ -1016,20 +1067,20 @@ bot.on('message', async (msg) => {
         draft.title = text;
         draft.step = 'date';
         pendingExpirations.set(chatId, draft);
-        return bot.sendMessage(chatId, '📅 Ingresá la fecha de vencimiento (AAAAMMDD, ej: 20251231):');
+        return sendCancelablePrompt(chatId, '📅 Ingresá la fecha de vencimiento (AAAAMMDD, ej: 20251231):');
       }
 
       if (draft.step === 'description') {
         draft.description = text === '-' ? '' : text;
         draft.step = 'date';
         pendingExpirations.set(chatId, draft);
-        return bot.sendMessage(chatId, '📅 Ingresá la fecha de vencimiento (AAAAMMDD, ej: 20251231):');
+        return sendCancelablePrompt(chatId, '📅 Ingresá la fecha de vencimiento (AAAAMMDD, ej: 20251231):');
       }
 
       if (draft.step === 'date') {
         // Parsear AAAAMMDD
         if (!/^\d{8}$/.test(text)) {
-          return bot.sendMessage(chatId, '❌ Formato inválido. Usá 8 dígitos: AAAAMMDD (ej: 20251231).');
+          return sendCancelablePrompt(chatId, '❌ Formato inválido. Usá 8 dígitos: AAAAMMDD (ej: 20251231).');
         }
         const year = parseInt(text.slice(0, 4), 10);
         const month = parseInt(text.slice(4, 6), 10);
@@ -1039,13 +1090,13 @@ bot.on('message', async (msg) => {
         // Validar fecha real
         const testDate = new Date(year, month - 1, day);
         if (testDate.getFullYear() !== year || testDate.getMonth() !== month - 1 || testDate.getDate() !== day) {
-          return bot.sendMessage(chatId, '❌ Fecha inválida. Verificá día/mes.');
+          return sendCancelablePrompt(chatId, '❌ Fecha inválida. Verificá día/mes.');
         }
         
         const today = new Date();
         today.setHours(0, 0, 0, 0);
         if (testDate < today) {
-          return bot.sendMessage(chatId, '❌ La fecha no puede ser anterior a hoy.');
+          return sendCancelablePrompt(chatId, '❌ La fecha no puede ser anterior a hoy.');
         }
         
         // Crear directamente - asignar a uno mismo
@@ -1091,7 +1142,7 @@ bot.on('message', async (msg) => {
         if (words.length === 0) {
           session.awaitingSearchQuery = false;
           userSessions.set(chatId, session);
-          return await bot.sendMessage(chatId, '❌ Por favor, ingresá al menos una palabra válida para buscar. (La busqueda se realizará en cualquiera de los siguientes campos de la solución técnica: Titulo, Contenido, Notas y referencia');
+          return await sendCancelablePrompt(chatId, '❌ Por favor, ingresá al menos una palabra válida para buscar. (La busqueda se realizará en cualquiera de los siguientes campos de la solución técnica: Titulo, Contenido, Notas y referencia');
         }
 
         // Lista de campos donde buscar (igual que en la web)
@@ -1110,7 +1161,7 @@ bot.on('message', async (msg) => {
           if (results.length === 0) {
             session.awaitingSearchQuery = false;
             userSessions.set(chatId, session);
-            return await bot.sendMessage(chatId, '❌ No se encontraron soluciones técnicas con esos términos.');
+            return await sendCancelablePrompt(chatId, '❌ No se encontraron soluciones técnicas con esos términos.');
           }
 
           session.searchResults = results.map((solution) => String(solution._id));
@@ -1123,7 +1174,7 @@ bot.on('message', async (msg) => {
             callback_data: `select_solution_${i}`
           }]);
 
-          await bot.sendMessage(chatId, '📄 Seleccioná una solución técnica:', {
+          await sendCancelablePrompt(chatId, '📄 Seleccioná una solución técnica:', {
             reply_markup: { inline_keyboard: buttons }
           });
 
@@ -1131,7 +1182,7 @@ bot.on('message', async (msg) => {
           console.error('Error en búsqueda de Telegram:', error);
           session.awaitingSearchQuery = false;
           userSessions.set(chatId, session);
-          return await bot.sendMessage(chatId, '⚠️ Ocurrió un error al buscar. Intentá de nuevo.');
+          return await sendCancelablePrompt(chatId, '⚠️ Ocurrió un error al buscar. Intentá de nuevo.');
         }
 
         return;
@@ -1167,6 +1218,10 @@ bot.on('callback_query', async (query) => {
 
     if (data === 'registrar_chatid') {
       return bot.sendMessage(chatId, 'Generá un código de un solo uso desde la plataforma y enviá /vincular para asociar tu cuenta.');
+    }
+
+    if (data === 'cancel_flow' || data === 'cancel_task_create') {
+      return cancelPendingFlow(chatId, query.message.message_id);
     }
 
     const user = await User.findOne({ telegramChatId: String(chatId) });
@@ -1305,7 +1360,7 @@ bot.on('callback_query', async (query) => {
 
   if (data === 'crear_vencimiento') {
     pendingExpirations.set(chatId, { step: 'title', reminders: { onExpiration: true, tenDaysBefore: true, customDaysBefore: null } });
-    return bot.sendMessage(chatId, '📝 Escribí el *título* del vencimiento:', { parse_mode: 'Markdown' });
+    return sendCancelablePrompt(chatId, '📝 Escribí el *título* del vencimiento:', { parse_mode: 'Markdown' });
   }
 
   if (data === 'ver_vencimientos') {
@@ -1449,7 +1504,7 @@ bot.on('callback_query', async (query) => {
 
   if (data === 'crear_tarea') {
     pendingTaskDrafts.set(chatId, { step: 'title' });
-    return bot.sendMessage(chatId, '📝 Escribí el *título* de la tarea:', { parse_mode: 'Markdown' });
+    return sendCancelablePrompt(chatId, '📝 Escribí el *título* de la tarea:', { parse_mode: 'Markdown' });
   }
 
   if (data === 'confirm_task_create') {
@@ -1473,11 +1528,6 @@ bot.on('callback_query', async (query) => {
     await task.save();
     pendingTaskDrafts.delete(chatId);
     return bot.sendMessage(chatId, `✅ Tarea creada: <b>${escapeHtml(task.title)}</b>`, { parse_mode: 'HTML' });
-  }
-
-  if (data === 'cancel_task_create') {
-    pendingTaskDrafts.delete(chatId);
-    return bot.sendMessage(chatId, 'Creación de tarea cancelada.');
   }
 
   if (data.startsWith('exp_alerts_')) {
@@ -1725,7 +1775,7 @@ bot.on('callback_query', async (query) => {
 
   if (data === 'buscar_solución'){
     userSessions.set(chatId, { awaitingSearchQuery: true });
-    return bot.sendMessage(chatId, '🔍 ¿Qué solución técnica estás buscando? Escribí un término de búsqueda.');
+    return sendCancelablePrompt(chatId, '🔍 ¿Qué solución técnica estás buscando? Escribí un término de búsqueda.');
   }
 
   if (data === 'ver_perfil') {
