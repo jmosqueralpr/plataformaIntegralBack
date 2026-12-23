@@ -24,6 +24,7 @@ const mongoose = require('mongoose');
 const expirationSchema = new mongoose.Schema({
   title: { type: String, required: true },
   description: { type: String, required: false },
+  supplierData: { type: String, default: '' },
   expirationDate: { type: String, required: true },
   expirationTime: { type: String, default: '10:00' },
   reminders: {

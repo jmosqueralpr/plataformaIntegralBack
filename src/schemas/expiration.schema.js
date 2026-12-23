@@ -5,6 +5,7 @@ const createExpirationSchema = z.object({
     required_error: 'title is required',
   }),
   description: z.string().optional(),
+  supplierData: z.string().optional(),
   expirationDate: z.string({
     required_error: 'expirationDate is required',
   }),

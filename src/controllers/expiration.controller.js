@@ -20,6 +20,7 @@ const createExpiration = async (req, res) => {
     const {
       title,
       description,
+      supplierData,
       expirationDate,
       expirationTime = '10:00',
       reminders = {},
@@ -35,6 +36,7 @@ const createExpiration = async (req, res) => {
     const newExpiration = new Expiration({
       title,
       description,
+      supplierData: supplierData || '',
       expirationDate,
       expirationTime: expirationTime || '10:00',
       reminders: {
