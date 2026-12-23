@@ -254,6 +254,11 @@ function escapeTelegramValue(value, maxLength = 400) {
   return `${escapedText.slice(0, endIndex)}...`;
 }
 
+function formatOptionalTelegramField(label, value, maxLength = 400) {
+  if (value === undefined || value === null || !String(value).trim()) return null;
+  return `<b>${label}:</b> ${escapeTelegramValue(value, maxLength)}`;
+}
+
 function chunkInlineButtons(buttons, rowSize = 2) {
   const rows = [];
   for (let index = 0; index < buttons.length; index += rowSize) {
@@ -311,13 +316,13 @@ function formatBaseUpdatedDate(base) {
 
 function getCampaignStatus(campaign) {
   const statusLabels = {
-    planificada: 'Planificada',
-    enviada: 'Enviada',
-    recibida: 'Recibida',
-    cerrada: 'Cerrada'
+    planificada: '🗓️ Planificada',
+    enviada: '📦 Enviada',
+    recibida: '✅ Recibida',
+    cerrada: '🏁 Cerrada'
   };
   return statusLabels[campaign.estado_campania]
-    || (campaign.enviado ? 'Enviada' : 'Pendiente de envío');
+    || (campaign.enviado ? '📦 Enviada' : '⏳ Pendiente de envío');
 }
 
 function buildBaseDetailsKeyboard(baseId, campaigns, photoCount = 0) {
@@ -342,9 +347,9 @@ function buildBaseDetailsKeyboard(baseId, campaigns, photoCount = 0) {
 
 function buildCampaignDetailsText(base, campaign) {
   const formatItems = (items, showPrepared = false) => {
-    if (!Array.isArray(items) || items.length === 0) return 'Sin información';
+    if (!Array.isArray(items) || items.length === 0) return null;
     const lines = items.slice(0, 8).map((item) => {
-      const preparedText = showPrepared ? ` — ${item.preparado ? 'preparado' : 'pendiente'}` : '';
+      const preparedText = showPrepared ? ` · ${item.preparado ? '✅ Preparado' : '⏳ Pendiente'}` : '';
       const quantity = String(item.cantidad || 1).slice(0, 20);
       return `• ${escapeTelegramValue(item.nombre, 100)} × ${quantity}${preparedText}`;
     });
@@ -352,15 +357,23 @@ function buildCampaignDetailsText(base, campaign) {
     return lines.join('\n');
   };
 
-  return [
-    `🧊 <b>${escapeTelegramValue(base.nombre_base, 100)} · Campaña ${campaign.anio}</b>`,
-    `Estado: ${escapeTelegramValue(getCampaignStatus(campaign), 100)}`,
-    `Necesidades: ${escapeTelegramValue(campaign.necesidades_campania)}`,
-    `<b>Materiales a enviar:</b>\n${formatItems(campaign.a_enviar, true)}`,
-    `<b>Elementos recibidos:</b>\n${formatItems(campaign.elementos_entregados)}`,
-    `<b>Tareas ejecutadas:</b>\n${escapeTelegramValue(campaign.tareas_ejecutadas)}`,
-    `<b>Tareas pendientes:</b>\n${escapeTelegramValue(campaign.tareas_pendientes)}`
-  ].join('\n\n');
+  const sections = [
+    `🧊 <b>${escapeTelegramValue(base.nombre_base, 100)}</b>\n🗓️ <b>Campaña ${campaign.anio}</b>`,
+    `🚦 <b>Estado:</b> ${escapeTelegramValue(getCampaignStatus(campaign), 100)}`
+  ];
+  const needs = formatOptionalTelegramField('Necesidades', campaign.necesidades_campania);
+  const materialsToSend = formatItems(campaign.a_enviar, true);
+  const deliveredItems = formatItems(campaign.elementos_entregados);
+  const completedTasks = formatOptionalTelegramField('Tareas ejecutadas', campaign.tareas_ejecutadas);
+  const pendingTasks = formatOptionalTelegramField('Tareas pendientes', campaign.tareas_pendientes);
+
+  if (needs) sections.push(`📌 ${needs}`);
+  if (materialsToSend) sections.push(`📦 <b>Materiales a enviar</b>\n${materialsToSend}`);
+  if (deliveredItems) sections.push(`✅ <b>Elementos recibidos</b>\n${deliveredItems}`);
+  if (completedTasks) sections.push(`🛠️ ${completedTasks}`);
+  if (pendingTasks) sections.push(`⏳ ${pendingTasks}`);
+  if (sections.length === 2) sections.push('ℹ️ No hay más datos cargados para esta campaña.');
+  return sections.join('\n\n');
 }
 
 async function mostrarBasesDisponibles(chatId, messageId) {
@@ -414,17 +427,34 @@ async function mostrarBase(chatId, messageId, baseId) {
     eventLines.push(`… y ${openEventCount - openEvents.length} eventos anteriores`);
   }
 
-  const text = [
-    `🧊 <b>${escapeTelegramValue(base.nombre_base, 100)}</b>`,
-    `Tipo: ${escapeTelegramValue(base.tipo_base, 100)}`,
-    `Descripción: ${escapeTelegramValue(base.descripcion_base)}`,
-    `Contacto: ${escapeTelegramValue(base.nombre_comunicante, 100)} · ${escapeTelegramValue(base.tel_comunicante, 100)}`,
-    `AIS RX: ${escapeTelegramValue(base.descripcion_ais_rx)}`,
-    `AIS TX: ${escapeTelegramValue(base.descripcion_ais_tx)}`,
-    `<b>Eventos pendientes (${openEventCount}):</b>\n${eventLines.join('\n')}`,
-    campaigns.length ? '<b>Elegí el año de campaña:</b>' : 'No hay campañas anuales registradas.',
-    `<b>Última actualización de datos:</b> ${formatBaseUpdatedDate(base)}`
-  ].join('\n\n');
+  const sections = [`🧊 <b>${escapeTelegramValue(base.nombre_base, 100)}</b>`];
+  const generalFields = [
+    formatOptionalTelegramField('Tipo', base.tipo_base, 100),
+    formatOptionalTelegramField('Descripción', base.descripcion_base)
+  ].filter(Boolean);
+  const contactFields = [
+    formatOptionalTelegramField('Comunicante', base.nombre_comunicante, 100),
+    formatOptionalTelegramField('Teléfono', base.tel_comunicante, 100)
+  ].filter(Boolean);
+  const aisFields = [
+    formatOptionalTelegramField('Recepción (RX)', base.descripcion_ais_rx),
+    formatOptionalTelegramField('Transmisión (TX)', base.descripcion_ais_tx)
+  ].filter(Boolean);
+
+  if (generalFields.length) sections.push(`📋 <b>Datos generales</b>\n${generalFields.join('\n')}`);
+  if (contactFields.length) sections.push(`📞 <b>Contacto</b>\n${contactFields.join('\n')}`);
+  if (aisFields.length) sections.push(`📡 <b>Sistema AIS</b>\n${aisFields.join('\n')}`);
+  const eventIcon = openEventCount ? '⚠️' : '✅';
+  sections.push(
+    `${eventIcon} <b>Eventos sin resolver (${openEventCount})</b>\n${eventLines.join('\n')}`
+  );
+  sections.push(
+    campaigns.length
+      ? '🗓️ <b>Campañas disponibles</b>\nElegí el año en los botones.'
+      : '🗓️ No hay campañas anuales registradas.'
+  );
+  sections.push(`🕒 <b>Última actualización de datos:</b> ${formatBaseUpdatedDate(base)}`);
+  const text = sections.join('\n\n');
 
   return editTelegramMessage(
     chatId,
@@ -503,7 +533,14 @@ async function mostrarFotosBase(chatId, messageId, baseId, requestedPage = 0) {
       callback_data: `bases_foto_${base._id}_${photo._id}`
     };
   });
-  const keyboard = buttons.map((button) => [button]);
+  const keyboard = [];
+  if (pagePhotos.length > 1) {
+    keyboard.push([{
+      text: `📸 Enviar estas ${pagePhotos.length} fotos juntas`,
+      callback_data: `bases_album_${base._id}_${page}`
+    }]);
+  }
+  keyboard.push(...buttons.map((button) => [button]));
   const paginationButtons = [];
   if (page > 0) {
     paginationButtons.push({
@@ -522,9 +559,17 @@ async function mostrarFotosBase(chatId, messageId, baseId, requestedPage = 0) {
   return editTelegramMessage(
     chatId,
     messageId,
-    `🖼️ <b>Fotos de ${escapeTelegramValue(base.nombre_base, 100)}</b>\nElegí una para enviarla al chat (${page + 1}/${pageCount}):`,
+    `🖼️ <b>Fotos de ${escapeTelegramValue(base.nombre_base, 100)}</b>\nElegí una foto o enviá la página como álbum (${page + 1}/${pageCount}):`,
     keyboard
   );
+}
+
+function getBasePhotoCaption(baseName, photo, includeBaseName = true) {
+  const category = BASE_PHOTO_CATEGORY_LABELS[photo.category] || 'Foto de la base';
+  const photoDescription = `${escapeHtml(category)} · ${escapeHtml(photo.originalName)}`;
+  return includeBaseName
+    ? `🧊 ${escapeHtml(baseName)}\n${photoDescription}`
+    : photoDescription;
 }
 
 async function enviarFotoBase(chatId, baseId, photoId) {
@@ -544,11 +589,68 @@ async function enviarFotoBase(chatId, baseId, photoId) {
     throw error;
   }
 
-  const category = BASE_PHOTO_CATEGORY_LABELS[photo.category] || 'Foto de la base';
   return bot.sendPhoto(chatId, photoPath, {
-    caption: `🧊 ${escapeHtml(base.nombre_base)}\n${escapeHtml(category)} · ${escapeHtml(photo.originalName)}`,
+    caption: getBasePhotoCaption(base.nombre_base, photo),
     parse_mode: 'HTML'
   });
+}
+
+async function enviarAlbumFotosBase(chatId, baseId, requestedPage = 0) {
+  const base = await Base.findById(baseId).select('+photos');
+  if (!base) return bot.sendMessage(chatId, 'No encontré esa base.');
+
+  const photos = base.photos || [];
+  const pageSize = 8;
+  const pageCount = Math.ceil(photos.length / pageSize);
+  if (!pageCount) return bot.sendMessage(chatId, 'No hay fotos cargadas para esa base.');
+
+  const page = Math.min(Math.max(Number(requestedPage) || 0, 0), pageCount - 1);
+  const pagePhotos = photos.slice(page * pageSize, (page + 1) * pageSize);
+  const availablePhotos = [];
+  let missingCount = 0;
+
+  for (const photo of pagePhotos) {
+    const photoPath = getStoredPhotoPath(photo.filename);
+    try {
+      await fs.access(photoPath);
+      availablePhotos.push({ photo, photoPath });
+    } catch (error) {
+      if (error.code === 'ENOENT') {
+        missingCount += 1;
+        continue;
+      }
+      throw error;
+    }
+  }
+
+  if (!availablePhotos.length) {
+    return bot.sendMessage(chatId, 'No se encontraron archivos disponibles para esta página de fotos.');
+  }
+
+  let result;
+  if (availablePhotos.length === 1) {
+    const [{ photo, photoPath }] = availablePhotos;
+    result = await bot.sendPhoto(chatId, photoPath, {
+      caption: getBasePhotoCaption(base.nombre_base, photo),
+      parse_mode: 'HTML'
+    });
+  } else {
+    const media = availablePhotos.map(({ photo, photoPath }, index) => ({
+      type: 'photo',
+      media: photoPath,
+      caption: getBasePhotoCaption(base.nombre_base, photo, index === 0),
+      parse_mode: 'HTML'
+    }));
+    result = await bot.sendMediaGroup(chatId, media);
+  }
+
+  if (missingCount) {
+    await bot.sendMessage(
+      chatId,
+      `Envié las fotos disponibles; ${missingCount} archivo${missingCount === 1 ? '' : 's'} no se encontró${missingCount === 1 ? '' : 'n'} en el servidor.`
+    );
+  }
+  return result;
 }
 
 function buildSummaryKeyboard(years) {
@@ -1287,6 +1389,11 @@ bot.on('callback_query', async (query) => {
       basePhotosMatch[1],
       Number(basePhotosMatch[2] || 0)
     );
+  }
+
+  const baseAlbumMatch = data.match(/^bases_album_([a-f\d]{24})_(\d+)$/i);
+  if (baseAlbumMatch) {
+    return enviarAlbumFotosBase(chatId, baseAlbumMatch[1], Number(baseAlbumMatch[2]));
   }
 
   const basePhotoMatch = data.match(/^bases_foto_([a-f\d]{24})_([a-f\d]{24})$/i);
