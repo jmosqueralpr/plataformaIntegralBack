@@ -1,5 +1,6 @@
 const TelegramBot = require('node-telegram-bot-api');
 const crypto = require('crypto');
+const fs = require('fs/promises');
 require('dotenv').config(); // Cargar el archivo .env
 
 const User = require('../../models/user.model');
@@ -10,6 +11,7 @@ const TelegramSession = require('../../models/telegramSession.model');
 const Base = require('../../models/base.model');
 const BaseAnual = require('../../models/baseAnual.model');
 const BaseEvento = require('../../models/baseEvento.model');
+const { getStoredPhotoPath } = require('../basePhotoStorage');
 
 const { getStatus } = require('../../utils/tcpMonitor');
 
@@ -291,7 +293,7 @@ function getCampaignStatus(campaign) {
     || (campaign.enviado ? 'Enviada' : 'Pendiente de envío');
 }
 
-function buildBaseDetailsKeyboard(baseId, campaigns) {
+function buildBaseDetailsKeyboard(baseId, campaigns, photoCount = 0) {
   const yearButtons = campaigns
     .map((campaign) => Number(campaign.anio))
     .filter(Number.isInteger)
@@ -301,6 +303,10 @@ function buildBaseDetailsKeyboard(baseId, campaigns) {
     }));
 
   const keyboard = chunkInlineButtons(yearButtons, 3);
+  keyboard.push([{
+    text: photoCount ? `🖼️ Ver fotos (${photoCount})` : '🖼️ Fotos (sin cargar)',
+    callback_data: `bases_fotos_${baseId}`
+  }]);
   keyboard.push([{ text: '↩️ Elegir otra base', callback_data: 'bases_consultar' }]);
   keyboard.push([{ text: '📊 Resumen general', callback_data: 'bases_resumen' }]);
   keyboard.push([{ text: '↩️ Menú de bases', callback_data: 'menu_bases' }]);
@@ -358,7 +364,7 @@ async function mostrarBasesDisponibles(chatId, messageId) {
 }
 
 async function mostrarBase(chatId, messageId, baseId) {
-  const base = await Base.findById(baseId).lean();
+  const base = await Base.findById(baseId).select('+photos').lean();
   if (!base) {
     return editTelegramMessage(chatId, messageId, 'No encontré esa base.', [
       [{ text: '↩️ Elegir otra base', callback_data: 'bases_consultar' }]
@@ -397,13 +403,13 @@ async function mostrarBase(chatId, messageId, baseId) {
     chatId,
     messageId,
     text,
-    buildBaseDetailsKeyboard(base._id, campaigns)
+    buildBaseDetailsKeyboard(base._id, campaigns, base.photos?.length || 0)
   );
 }
 
 async function mostrarCampaniaBase(chatId, messageId, baseId, year) {
   const [base, campaign, campaigns] = await Promise.all([
-    Base.findById(baseId).lean(),
+    Base.findById(baseId).select('+photos').lean(),
     BaseAnual.findOne({ base_id: baseId, anio: year }).lean(),
     BaseAnual.find({ base_id: baseId }).select('anio').sort({ anio: -1 }).lean()
   ]);
@@ -418,7 +424,7 @@ async function mostrarCampaniaBase(chatId, messageId, baseId, year) {
       chatId,
       messageId,
       `No hay una campaña registrada para ${escapeTelegramValue(base.nombre_base, 100)} en ${year}.`,
-      buildBaseDetailsKeyboard(base._id, campaigns)
+      buildBaseDetailsKeyboard(base._id, campaigns, base.photos?.length || 0)
     );
   }
 
@@ -426,8 +432,96 @@ async function mostrarCampaniaBase(chatId, messageId, baseId, year) {
     chatId,
     messageId,
     buildCampaignDetailsText(base, campaign),
-    buildBaseDetailsKeyboard(base._id, campaigns)
+    buildBaseDetailsKeyboard(base._id, campaigns, base.photos?.length || 0)
   );
+}
+
+const BASE_PHOTO_CATEGORY_LABELS = {
+  transmitter: 'Transmisor AIS',
+  receiver: 'Receptor AIS',
+  transmitter_antenna: 'Antena del transmisor',
+  receiver_antenna: 'Antena del receptor',
+  base: 'Base',
+  other: 'Otra foto'
+};
+
+async function mostrarFotosBase(chatId, messageId, baseId, requestedPage = 0) {
+  const base = await Base.findById(baseId).select('+photos').lean();
+  if (!base) {
+    return editTelegramMessage(chatId, messageId, 'No encontré esa base.', [
+      [{ text: '↩️ Elegir otra base', callback_data: 'bases_consultar' }]
+    ]);
+  }
+
+  const photos = base.photos || [];
+  if (!photos.length) {
+    return editTelegramMessage(
+      chatId,
+      messageId,
+      `🖼️ No hay fotos cargadas para ${escapeTelegramValue(base.nombre_base, 100)}.`,
+      [[{ text: '↩️ Volver a la base', callback_data: `bases_base_${base._id}` }]]
+    );
+  }
+
+  const pageSize = 8;
+  const pageCount = Math.ceil(photos.length / pageSize);
+  const page = Math.min(Math.max(Number(requestedPage) || 0, 0), pageCount - 1);
+  const pagePhotos = photos.slice(page * pageSize, (page + 1) * pageSize);
+  const buttons = pagePhotos.map((photo) => {
+    const category = BASE_PHOTO_CATEGORY_LABELS[photo.category] || 'Foto';
+    const filename = photo.originalName || category;
+    const label = `${category}: ${filename}`;
+    return {
+      text: label.length > 60 ? `${label.slice(0, 57)}...` : label,
+      callback_data: `bases_foto_${base._id}_${photo._id}`
+    };
+  });
+  const keyboard = buttons.map((button) => [button]);
+  const paginationButtons = [];
+  if (page > 0) {
+    paginationButtons.push({
+      text: '⬅️ Anteriores',
+      callback_data: `bases_fotos_${base._id}_${page - 1}`
+    });
+  }
+  if (page < pageCount - 1) {
+    paginationButtons.push({
+      text: 'Siguientes ➡️',
+      callback_data: `bases_fotos_${base._id}_${page + 1}`
+    });
+  }
+  if (paginationButtons.length) keyboard.push(paginationButtons);
+  keyboard.push([{ text: '↩️ Volver a la base', callback_data: `bases_base_${base._id}` }]);
+  return editTelegramMessage(
+    chatId,
+    messageId,
+    `🖼️ <b>Fotos de ${escapeTelegramValue(base.nombre_base, 100)}</b>\nElegí una para enviarla al chat (${page + 1}/${pageCount}):`,
+    keyboard
+  );
+}
+
+async function enviarFotoBase(chatId, baseId, photoId) {
+  const base = await Base.findById(baseId).select('+photos');
+  if (!base) return bot.sendMessage(chatId, 'No encontré esa base.');
+
+  const photo = base.photos.id(photoId);
+  if (!photo) return bot.sendMessage(chatId, 'Esa foto ya no está disponible en la galería.');
+
+  const photoPath = getStoredPhotoPath(photo.filename);
+  try {
+    await fs.access(photoPath);
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      return bot.sendMessage(chatId, 'El archivo de esa foto no está disponible en el servidor.');
+    }
+    throw error;
+  }
+
+  const category = BASE_PHOTO_CATEGORY_LABELS[photo.category] || 'Foto de la base';
+  return bot.sendPhoto(chatId, photoPath, {
+    caption: `🧊 ${escapeHtml(base.nombre_base)}\n${escapeHtml(category)} · ${escapeHtml(photo.originalName)}`,
+    parse_mode: 'HTML'
+  });
 }
 
 function buildSummaryKeyboard(years) {
@@ -1128,6 +1222,21 @@ bot.on('callback_query', async (query) => {
       campaignMatch[1],
       Number(campaignMatch[2])
     );
+  }
+
+  const basePhotosMatch = data.match(/^bases_fotos_([a-f\d]{24})(?:_(\d+))?$/i);
+  if (basePhotosMatch) {
+    return mostrarFotosBase(
+      chatId,
+      query.message.message_id,
+      basePhotosMatch[1],
+      Number(basePhotosMatch[2] || 0)
+    );
+  }
+
+  const basePhotoMatch = data.match(/^bases_foto_([a-f\d]{24})_([a-f\d]{24})$/i);
+  if (basePhotoMatch) {
+    return enviarFotoBase(chatId, basePhotoMatch[1], basePhotoMatch[2]);
   }
 
   if (data === '/mis_alertas') {
