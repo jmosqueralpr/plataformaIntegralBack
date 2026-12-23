@@ -15,6 +15,7 @@ const { getStatus } = require('../../utils/tcpMonitor');
 /* Token Handler */
 
 const ENV = process.env.NODE_ENV || 'development';
+const PLATFORM_URL = 'http://190.210.40.127:55000';
 
 const token = /* Token para produccion y token para desarrollo, para que no haya conflicto entre los dos */
   ENV === 'production'
@@ -158,23 +159,42 @@ function escapeHtml(value = '') {
 }
 
 /* MENÚ PRINCIPAL */
-function mostrarMenu(chatId, customText = '¡Hola! ¿Qué te gustaría hacer?') {
-  return bot.sendMessage(chatId, customText, {
-    reply_markup: {
-      inline_keyboard: [
-        [{ text: '🔗 Vincular cuenta con código', callback_data: 'registrar_chatid' }],
-        [{ text: '📋 Ver enlace a la plataforma web', callback_data: 'enlace_web' }],
-        [{ text: '📋 Ver mis tareas', callback_data: 'ver_tareas' }],
-        [{ text: '📊 Resumen rápido', callback_data: 'resumen_tareas' }],
-        [{ text: '📋 Crear nueva tarea', callback_data: 'crear_tarea' }],
-        [{ text: '📋 Ver vencimientos', callback_data: 'ver_vencimientos' }],
-        [{ text: '📋 Agendar nuevo vencimiento', callback_data: 'crear_vencimiento' }],
-        [{ text: '🔔 Mis alertas', callback_data: '/mis_alertas' }],
-        [{ text: '📋 Buscar solución técnica', callback_data: 'buscar_solución' }],
-        [{ text: '📋 Verificar estaciónes AIS', callback_data: 'verificar_rs232' }],
-        [{ text: 'ℹ️ Mi perfil', callback_data: 'ver_perfil' }]
-      ]
-    }
+const TELEGRAM_MENUS = {
+  main: [
+    [{ text: '🌐 Enlace a la plataforma', url: PLATFORM_URL }],
+    [{ text: '🔎 Buscar soluciones', callback_data: 'buscar_solución' }],
+    [{ text: '📋 Tareas', callback_data: 'menu_tareas' }],
+    [{ text: '📅 Vencimientos', callback_data: 'menu_vencimientos' }],
+    [{ text: '👤 Mi perfil', callback_data: 'ver_perfil' }]
+  ],
+  tasks: [
+    [{ text: '📋 Ver mis tareas', callback_data: 'ver_tareas' }],
+    [{ text: '➕ Crear nueva tarea', callback_data: 'crear_tarea' }],
+    [{ text: '↩️ Menú principal', callback_data: 'mostrar_menu' }]
+  ],
+  expirations: [
+    [{ text: '📋 Ver vencimientos', callback_data: 'ver_vencimientos' }],
+    [{ text: '➕ Agendar vencimiento', callback_data: 'crear_vencimiento' }],
+    [{ text: '🔔 Mis alertas', callback_data: '/mis_alertas' }],
+    [{ text: '↩️ Menú principal', callback_data: 'mostrar_menu' }]
+  ]
+};
+
+function mostrarMenu(chatId, customText = '¡Hola! ¿Qué te gustaría hacer?', messageId) {
+  const options = { reply_markup: { inline_keyboard: TELEGRAM_MENUS.main } };
+  if (messageId) {
+    return bot.editMessageText(customText, { chat_id: chatId, message_id: messageId, ...options });
+  }
+  return bot.sendMessage(chatId, customText, options);
+}
+
+function mostrarSubmenu(chatId, messageId, menuName) {
+  const menu = TELEGRAM_MENUS[menuName];
+  const text = menuName === 'tasks' ? '📋 Tareas' : '📅 Vencimientos';
+  return bot.editMessageText(text, {
+    chat_id: chatId,
+    message_id: messageId,
+    reply_markup: { inline_keyboard: menu }
   });
 }
 
@@ -295,11 +315,10 @@ bot.onText(/\/help/, async (msg) => {
     '/vincular - asociar tu cuenta con un código de la plataforma',
     '',
     'También podés usar los botones del menú para:',
-    '• ver tareas',
-    '• crear tareas',
-    '• ver vencimientos',
-    '• buscar soluciones',
-    '• verificar AIS'
+    '• abrir la plataforma',
+    '• consultar y crear tareas',
+    '• consultar vencimientos y configurar alertas',
+    '• buscar soluciones técnicas'
   ].join('\n');
 
   return bot.sendMessage(chatId, helpText);
@@ -503,9 +522,24 @@ bot.on('message', async (msg) => {
 
       if (draft.step === 'description') {
         draft.description = text;
-        draft.step = 'priority';
-        pendingTaskDrafts.set(chatId, draft);
-        return bot.sendMessage(chatId, '🔥 Elegí prioridad: Baja, Media, Alta o Urgente.');
+        const task = new Task({
+          title: draft.title,
+          description: draft.description,
+          assignedTo: [user.username],
+          creator: user.username
+        });
+        await task.save();
+        pendingTaskDrafts.delete(chatId);
+        const displayedTitle = task.title.length > 120 ? `${task.title.slice(0, 117)}...` : task.title;
+        return bot.sendMessage(
+          chatId,
+          `✅ Tarea creada: ${displayedTitle}\n\nQuedó asignada a vos, con prioridad Media y estado No iniciada. Para terminar de completarla, abrí la plataforma y completá los asignados, la fecha de vencimiento, la prioridad y los avisos.`,
+          {
+            reply_markup: {
+              inline_keyboard: [[{ text: '🌐 Abrir la plataforma', url: PLATFORM_URL }]]
+            }
+          }
+        );
       }
 
       if (draft.step === 'priority') {
@@ -590,9 +624,9 @@ bot.on('message', async (msg) => {
 
       if (draft.step === 'title') {
         draft.title = text;
-        draft.step = 'description';
+        draft.step = 'date';
         pendingExpirations.set(chatId, draft);
-        return bot.sendMessage(chatId, '📝 Ingresá una descripción, o enviá - para omitirla.');
+        return bot.sendMessage(chatId, '📅 Ingresá la fecha de vencimiento (AAAAMMDD, ej: 20251231):');
       }
 
       if (draft.step === 'description') {
@@ -640,10 +674,17 @@ bot.on('message', async (msg) => {
         });
         await expiration.save();
         pendingExpirations.delete(chatId);
-        
+        const displayedTitle = expiration.title.length > 120
+          ? `${expiration.title.slice(0, 117)}...`
+          : expiration.title;
         return bot.sendMessage(chatId, 
-          `✅ Vencimiento creado: <b>${escapeHtml(expiration.title)}</b>\n📅 ${expiration.expirationDate} ${expiration.expirationTime}\n👤 Asignado a: ${user.username}\n🔔 Recordatorios: 10 días antes + al vencer`,
-          { parse_mode: 'HTML' }
+          `✅ Vencimiento creado: <b>${escapeHtml(displayedTitle)}</b>\n📅 ${expiration.expirationDate} ${expiration.expirationTime}\n👤 Asignado a: ${escapeHtml(user.username)}\n🔔 Recordatorios: 10 días antes + al vencer\n\nPara terminar de completarlo, abrí la plataforma y agregá la descripción o datos del proveedor, ajustá la hora o los recordatorios y sumá a otros usuarios si hace falta.`,
+          {
+            parse_mode: 'HTML',
+            reply_markup: {
+              inline_keyboard: [[{ text: '🌐 Abrir la plataforma', url: PLATFORM_URL }]]
+            }
+          }
         );
       }
     }
@@ -743,7 +784,14 @@ bot.on('callback_query', async (query) => {
       return bot.sendMessage(chatId, '❌ No estás registrado. Generá un código desde la plataforma y enviá /vincular para asociar tu cuenta.');
     }
 
-  if (data === 'mostrar_menu') return mostrarMenu(chatId);
+  if (data === 'mostrar_menu') {
+    return mostrarMenu(chatId, '📋 Menú principal', query.message.message_id);
+  }
+
+  if (data === 'menu_tareas' || data === 'menu_vencimientos') {
+    const menuName = data === 'menu_tareas' ? 'tasks' : 'expirations';
+    return mostrarSubmenu(chatId, query.message.message_id, menuName);
+  }
 
   if (data === '/mis_alertas') {
     const msg = { chat: { id: chatId } };
@@ -751,7 +799,11 @@ bot.on('callback_query', async (query) => {
   }
 
   if (data === 'enlace_web') {
-    return bot.sendMessage(chatId, '✏️ El enlace a la web (Para navegador web en tu PC): http://190.210.40.127:55000');
+    return bot.sendMessage(chatId, '🌐 Abrí la plataforma desde este botón:', {
+      reply_markup: {
+        inline_keyboard: [[{ text: 'Abrir la plataforma', url: PLATFORM_URL }]]
+      }
+    });
   }
 
   if (data.startsWith('ver_tarea_')) {
@@ -1210,15 +1262,9 @@ bot.on('callback_query', async (query) => {
         { text: `${t.title}`.slice(0, 64), callback_data: `ver_tarea_${index}` }
       ]);
 
-      const statusButtons = [
-        [{ text: '📊 Resumen rápido', callback_data: 'resumen_tareas' }]
-      ];
-  
       if (tareas.length > 10) {
         botones.push([{ text: '📂 Filtrar por importancia (mostrar todo)', callback_data: 'filtrar_tareas' }]);
       }
-
-      botones.push(...statusButtons);
   
       return bot.sendMessage(chatId, '📝 Tus tareas estan ordenadadas por importancia y vencimiento (máx. 10), para ver la totalidad de las tareas ingresar en la plataforma de gestion DYB:', {
         reply_markup: { inline_keyboard: botones }
