@@ -3,6 +3,8 @@ const mongoose = require('mongoose');
 const path = require('path');
 const Task = require('../models/task.model.js');
 const {
+  ensureTaskPhotoDirectory,
+  getTaskPhotoFilename,
   getStoredTaskPhotoPath,
   removeStoredTaskPhoto
 } = require('../services/taskPhotoStorage.js');
@@ -61,6 +63,8 @@ async function uploadTaskPhotos(req, res) {
     return res.status(400).json({ message: 'Seleccioná al menos una imagen.' });
   }
 
+  const uploadedPaths = [];
+
   try {
     const task = await Task.findById(req.params.taskId).select('+photos');
     if (!task) {
@@ -68,18 +72,47 @@ async function uploadTaskPhotos(req, res) {
       return res.status(404).json({ message: 'Tarea no encontrada.' });
     }
 
-    files.forEach((file) => {
-      task.photos.push({
-        filename: file.filename,
-        originalName: path.basename(file.originalname).slice(0, 200),
+    await ensureTaskPhotoDirectory(task);
+    let sequence = task.photos.length + 1;
+    const newPhotos = [];
+
+    for (const file of files) {
+      let filename;
+      let destination;
+      while (true) {
+        filename = getTaskPhotoFilename(task, sequence, file.mimetype);
+        destination = getStoredTaskPhotoPath(filename);
+        try {
+          await fs.copyFile(file.path, destination, fs.constants.COPYFILE_EXCL);
+          uploadedPaths.push(filename);
+          break;
+        } catch (error) {
+          if (error.code !== 'EEXIST') throw error;
+          sequence += 1;
+        }
+      }
+
+      newPhotos.push({
+        filename,
+        originalName: path.posix.basename(filename),
         mimeType: file.mimetype,
         size: file.size
       });
-    });
+      sequence += 1;
+    }
 
+    task.photos.push(...newPhotos);
     await task.save();
+    await cleanupUploadedFiles(files);
     return res.status(201).json({ photos: task.photos.map(toPhotoResponse) });
   } catch (error) {
+    for (const filename of uploadedPaths) {
+      try {
+        await removeStoredTaskPhoto(filename);
+      } catch (cleanupError) {
+        console.error(`No se pudo limpiar la imagen ${filename}:`, cleanupError.message);
+      }
+    }
     await cleanupUploadedFiles(files);
     console.error('Error al guardar imágenes de la tarea:', error);
     return res.status(500).json({ message: 'No se pudieron guardar las imágenes de la tarea.' });

@@ -1,6 +1,14 @@
 const Base = require('../models/base.model.js');
 const BaseAnual = require('../models/baseAnual.model.js');
 const { removeStoredPhoto } = require('../services/basePhotoStorage.js');
+const { normalizePhotoName } = require('../services/photoStorageNames.js');
+const { findBaseNameConflict } = require('../services/baseName.js');
+
+function isDuplicateBaseNameError(error) {
+  return error.code === 11000 && error.keyPattern?.nombre_base_key;
+}
+
+const duplicateBaseNameMessage = 'Ya existe una base con ese nombre o con un nombre equivalente.';
 
 // GET ALL BASES
 const getBases = async (req, res) => {
@@ -29,9 +37,20 @@ const getBase = async (req, res) => {
 // CREATE BASE
 const createBase = async (req, res) => {
   try {
+    const nombreBase = String(req.body.nombre_base || '').trim();
+    const nombreBaseKey = normalizePhotoName(nombreBase, '');
+    if (!nombreBaseKey) {
+      return res.status(400).json({ message: 'El nombre de la base debe incluir letras o números.' });
+    }
+    if (await findBaseNameConflict(nombreBase, null)) {
+      return res.status(409).json({ message: duplicateBaseNameMessage });
+    }
+
     // 1️⃣ Crear la base
     const newBase = new Base({
       ...req.body,
+      nombre_base: nombreBase,
+      nombre_base_key: nombreBaseKey,
       informacion_general_actualizada_en: new Date()
     });
     const savedBase = await newBase.save();
@@ -50,6 +69,9 @@ const createBase = async (req, res) => {
     res.status(201).json(savedBase);
 
   } catch (error) {
+    if (isDuplicateBaseNameError(error)) {
+      return res.status(409).json({ message: duplicateBaseNameMessage });
+    }
     console.error('Error creando base:', error);
     res.status(500).json({ message: 'Error creando base' });
   }
@@ -59,11 +81,40 @@ const createBase = async (req, res) => {
 // UPDATE BASE
 const updateBase = async (req, res) => {
   try {
+    const currentBase = await Base.findById(req.params.id).select('+nombre_base_key');
+    if (!currentBase) {
+      return res.status(404).json({ message: 'Base no encontrada' });
+    }
+
+    const updates = { ...req.body };
+    delete updates.nombre_base_key;
+
+    if (updates.nombre_base !== undefined) {
+      if (typeof updates.nombre_base !== 'string') {
+        return res.status(400).json({ message: 'El nombre de la base debe ser texto.' });
+      }
+
+      const nombreBase = updates.nombre_base.trim();
+      const nombreBaseKey = normalizePhotoName(nombreBase, '');
+      if (!nombreBaseKey) {
+        return res.status(400).json({ message: 'El nombre de la base debe incluir letras o números.' });
+      }
+      if (await findBaseNameConflict(nombreBase, req.params.id)) {
+        return res.status(409).json({ message: duplicateBaseNameMessage });
+      }
+
+      updates.nombre_base = nombreBase;
+      updates.nombre_base_key = nombreBaseKey;
+    } else if (currentBase.nombre_base_key) {
+      updates.nombre_base_key = currentBase.nombre_base_key;
+    }
+
     const base = await Base.findByIdAndUpdate(req.params.id, {
-      ...req.body,
+      ...updates,
       informacion_general_actualizada_en: new Date()
     }, {
-      new: true
+      new: true,
+      runValidators: true
     });
 
     if (!base) {
@@ -72,6 +123,10 @@ const updateBase = async (req, res) => {
 
     res.json(base);
   } catch (error) {
+    if (isDuplicateBaseNameError(error)) {
+      return res.status(409).json({ message: duplicateBaseNameMessage });
+    }
+    console.error('Error actualizando base:', error);
     res.status(500).json({ message: 'Error actualizando base' });
   }
 };

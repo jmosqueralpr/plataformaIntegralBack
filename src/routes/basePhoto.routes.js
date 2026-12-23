@@ -7,7 +7,8 @@ const { verifyPageAccess } = require('../middlewares/verifyPageAccess.js');
 const { blockGuest } = require('../middlewares/guest.middleware.js');
 const {
   BASE_PHOTOS_DIRECTORY,
-  ensureBasePhotosDirectory
+  ensureBasePhotosDirectory,
+  removeStoredPhoto
 } = require('../services/basePhotoStorage.js');
 const {
   validateBaseId,
@@ -51,8 +52,16 @@ const upload = multer({
 const pageMiddleware = verifyPageAccess('dashboardBaseAIS');
 
 function parsePhotoUploads(req, res, next) {
-  upload.array('photos', 10)(req, res, (error) => {
+  upload.array('photos', 10)(req, res, async (error) => {
     if (!error) return next();
+
+    for (const file of req.files || []) {
+      try {
+        await removeStoredPhoto(file.filename);
+      } catch (cleanupError) {
+        console.error(`No se pudo limpiar la foto subida ${file.filename}:`, cleanupError.message);
+      }
+    }
 
     if (error instanceof multer.MulterError && error.code === 'LIMIT_FILE_SIZE') {
       return res.status(413).json({ message: 'Cada foto debe pesar 10 MB o menos.' });

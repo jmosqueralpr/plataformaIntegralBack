@@ -37,6 +37,10 @@ const baseSchema = new mongoose.Schema({
     required: true,
     trim: true
   },
+  nombre_base_key: {
+    type: String,
+    select: false
+  },
   tipo_base: {
     type: String,
     required: true,
@@ -68,7 +72,21 @@ const baseSchema = new mongoose.Schema({
     type: Date
   }
 }, {
-  timestamps: true
+  timestamps: true,
+  toJSON: {
+    transform(_document, result) {
+      delete result.nombre_base_key;
+      return result;
+    }
+  }
 });
+
+baseSchema.index(
+  { nombre_base_key: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { nombre_base_key: { $type: 'string' } }
+  }
+);
 
 module.exports = mongoose.model('Base', baseSchema);

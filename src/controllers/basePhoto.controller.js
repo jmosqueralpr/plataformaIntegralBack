@@ -1,8 +1,15 @@
 const fs = require('fs/promises');
 const mongoose = require('mongoose');
 const path = require('path');
+const crypto = require('crypto');
 const Base = require('../models/base.model.js');
-const { getStoredPhotoPath, removeStoredPhoto } = require('../services/basePhotoStorage.js');
+const {
+  ensureBasePhotoDirectory,
+  getBasePhotoFilename,
+  getStoredPhotoPath,
+  removeStoredPhoto
+} = require('../services/basePhotoStorage.js');
+const { findBaseNameConflict } = require('../services/baseName.js');
 
 const PHOTO_CATEGORIES = [
   'transmitter',
@@ -77,45 +84,110 @@ async function uploadBasePhotos(req, res) {
     return res.status(400).json({ message: 'Esta categoría admite una sola foto.' });
   }
 
+  const uploadedPaths = [];
+  const backupPaths = [];
+
   try {
     const base = await Base.findById(req.params.baseId).select('+photos');
     if (!base) {
       await cleanupUploadedFiles(files);
       return res.status(404).json({ message: 'Base no encontrada.' });
     }
+    if (await findBaseNameConflict(base.nombre_base, base._id)) {
+      await cleanupUploadedFiles(files);
+      return res.status(409).json({
+        message: 'Hay otra base con un nombre equivalente. Cambiá el nombre antes de cargar fotos.'
+      });
+    }
 
     const replacedPhotos = [];
     if (SINGLE_PHOTO_CATEGORIES.has(category)) {
       for (let index = base.photos.length - 1; index >= 0; index -= 1) {
         if (base.photos[index].category === category) {
-          replacedPhotos.push(base.photos[index].filename);
+          replacedPhotos.push({ filename: base.photos[index].filename });
           base.photos.splice(index, 1);
         }
       }
     }
 
+    await ensureBasePhotoDirectory(base);
+    const newPhotos = [];
+    let otherSequence = base.photos.filter((photo) => photo.category === 'other').length + 1;
+
     for (const file of files) {
-      base.photos.push({
+      let filename;
+      let destination;
+      while (true) {
+        filename = getBasePhotoFilename(base, category, otherSequence, file.mimetype);
+        destination = getStoredPhotoPath(filename);
+        try {
+          await fs.access(destination);
+          if (category === 'other') {
+            otherSequence += 1;
+            continue;
+          }
+
+          const replacedTarget = replacedPhotos.some((entry) => entry.filename === filename);
+          if (!replacedTarget) {
+            throw new Error(`El archivo destino ya existe: ${path.basename(filename)}`);
+          }
+
+          const backupPath = `${destination}.backup-${crypto.randomBytes(8).toString('hex')}`;
+          await fs.rename(destination, backupPath);
+          backupPaths.push({ destination, backupPath });
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+        }
+
+        try {
+          await fs.copyFile(file.path, destination, fs.constants.COPYFILE_EXCL);
+          uploadedPaths.push(destination);
+          break;
+        } catch (error) {
+          if (error.code === 'EEXIST' && category === 'other') {
+            otherSequence += 1;
+            continue;
+          }
+          throw error;
+        }
+      }
+
+      newPhotos.push({
         category,
-        filename: file.filename,
-        originalName: path.basename(file.originalname).slice(0, 200),
+        filename,
+        originalName: path.posix.basename(filename),
         mimeType: file.mimetype,
         size: file.size
       });
     }
 
+    base.photos.push(...newPhotos);
     await base.save();
 
     const cleanupWarnings = [];
-    for (const filename of replacedPhotos) {
+    const newFilenames = new Set(newPhotos.map((photo) => photo.filename));
+    for (const entry of replacedPhotos) {
+      if (newFilenames.has(entry.filename)) continue;
       try {
-        await removeStoredPhoto(filename);
+        await removeStoredPhoto(entry.filename);
       } catch (error) {
-        console.error(`No se pudo eliminar la foto reemplazada ${filename}:`, error.message);
-        cleanupWarnings.push(filename);
+        console.error(`No se pudo eliminar la foto reemplazada ${entry.filename}:`, error.message);
+        cleanupWarnings.push(entry.filename);
       }
     }
 
+    for (const { backupPath } of backupPaths) {
+      try {
+        await fs.unlink(backupPath);
+      } catch (error) {
+        if (error.code !== 'ENOENT') {
+          console.error(`No se pudo eliminar la copia temporal ${backupPath}:`, error.message);
+          cleanupWarnings.push(path.basename(backupPath));
+        }
+      }
+    }
+
+    await cleanupUploadedFiles(files);
     return res.status(201).json({
       photos: base.photos.map(toPhotoResponse),
       cleanupWarning: cleanupWarnings.length
@@ -123,6 +195,22 @@ async function uploadBasePhotos(req, res) {
         : undefined
     });
   } catch (error) {
+    for (const filename of uploadedPaths) {
+      try {
+        await removeStoredPhoto(filename);
+      } catch (cleanupError) {
+        console.error(`No se pudo limpiar la foto ${filename}:`, cleanupError.message);
+      }
+    }
+    for (const { destination, backupPath } of backupPaths) {
+      try {
+        await fs.rename(backupPath, destination);
+      } catch (restoreError) {
+        if (restoreError.code !== 'ENOENT') {
+          console.error(`No se pudo restaurar la foto reemplazada ${destination}:`, restoreError.message);
+        }
+      }
+    }
     await cleanupUploadedFiles(files);
     console.error('Error al guardar fotos de la base:', error);
     return res.status(500).json({ message: 'No se pudieron guardar las fotos.' });
