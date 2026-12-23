@@ -79,6 +79,10 @@ const userSchema = new mongoose.Schema({
   notificationPreferences: {
     telegram: { type: Boolean, default: true },
     email: { type: Boolean, default: true }
+  },
+  preferences: {
+    taskReminders: { type: Boolean, default: true },
+    dashboardTips: { type: Boolean, default: false }
   }
 }, {
   timestamps: true

@@ -5,6 +5,32 @@ const Expiration = require('../models/expiration.model.js');
 const bcrypt = require('bcryptjs');
 const createAccessToken = require('../libs/jwt.js');
 const { isValidAccessExpiryDate, getAccessDaysRemaining } = require('../utils/accessPeriod.js');
+const { PAGE_ACCESS_KEYS, PAGE_ACCESS_PROFILES } = require('../utils/pageAccess.js');
+const { recordUserAudit } = require('../utils/userAudit.js');
+
+const DEFAULT_USER_PREFERENCES = {
+    taskReminders: true,
+    dashboardTips: false
+};
+
+const normalizeUserPreferences = (preferences) => ({
+    taskReminders: preferences?.taskReminders !== false,
+    dashboardTips: preferences?.dashboardTips === true
+});
+
+const getPageAccessValue = (entry) => (
+    entry && typeof entry === 'object' ? entry.access !== false : entry !== false
+);
+
+const recordAdminAction = async (req, action, targetUser, details = {}) => {
+    try {
+        await recordUserAudit(req, action, targetUser, details);
+        return null;
+    } catch (error) {
+        console.error(`No se pudo registrar la auditoría (${action}): ${error.message}`);
+        return 'La acción se completó, pero no se pudo registrar en el historial de auditoría.';
+    }
+};
 
 const normalizeRole = (role = 'user') => {
     const value = String(role || 'user').trim();
@@ -238,6 +264,7 @@ const login = async (req, res) => { //Le agrege a la funcion async porque necesi
             mustChangePassword: userFound.mustChangePassword === true,
             accessExpiresOn: userFound.accessExpiresOn || null,
             accessDaysRemaining,
+            preferences: normalizeUserPreferences(userFound.preferences),
             createdAt: userFound.createdAt,
             updatedAt: userFound.updatedAt,
             expirationSummary
@@ -376,6 +403,7 @@ const profile = async (req, res) => {
         email: userFound.email,
         role: normalizeRole(userFound.role),
         isActive: userFound.isActive,
+        preferences: normalizeUserPreferences(userFound.preferences),
         pageAccess: userFound.pageAccess ? Object.fromEntries(userFound.pageAccess) : {},
         avatar: userFound.avatar || '',
         createdAt: userFound.createdAt,
@@ -383,6 +411,39 @@ const profile = async (req, res) => {
     })
 
 }
+
+const getUserPreferences = async (req, res) => {
+    try {
+        const user = await User.findById(req.user.id).select('preferences');
+        if (!user) return res.status(404).json({ message: 'Usuario no encontrado.' });
+        return res.json({ preferences: normalizeUserPreferences(user.preferences) });
+    } catch (error) {
+        return res.status(500).json({ message: error.message || 'No se pudieron cargar las preferencias.' });
+    }
+};
+
+const updateUserPreferences = async (req, res) => {
+    const updates = {};
+    for (const key of Object.keys(DEFAULT_USER_PREFERENCES)) {
+        if (typeof req.body?.[key] === 'boolean') updates[key] = req.body[key];
+    }
+    if (Object.keys(updates).length === 0) {
+        return res.status(400).json({ message: 'Indicá al menos una preferencia válida.' });
+    }
+
+    try {
+        const user = await User.findById(req.user.id);
+        if (!user) return res.status(404).json({ message: 'Usuario no encontrado.' });
+        user.preferences = {
+            ...normalizeUserPreferences(user.preferences),
+            ...updates
+        };
+        await user.save();
+        return res.json({ preferences: normalizeUserPreferences(user.preferences) });
+    } catch (error) {
+        return res.status(500).json({ message: error.message || 'No se pudieron guardar las preferencias.' });
+    }
+};
 
 const updateProfileAvatar = async (req, res) => {
     try {
@@ -494,6 +555,10 @@ const createAdminUser = async (req, res) => {
         });
 
         const savedUser = await newUser.save();
+        const auditWarning = await recordAdminAction(req, 'user_created', savedUser, {
+            role: normalizeRole(savedUser.role),
+            accessExpiresOn: savedUser.accessExpiresOn || null
+        });
         return res.status(201).json({
             id: savedUser._id,
             username: savedUser.username,
@@ -504,6 +569,7 @@ const createAdminUser = async (req, res) => {
             mustChangePassword: true,
             accessExpiresOn: savedUser.accessExpiresOn || null,
             accessDaysRemaining: getAccessDaysRemaining(savedUser.accessExpiresOn),
+            auditWarning,
             temporaryPassword,
             pageAccess: savedUser.pageAccess ? Object.fromEntries(savedUser.pageAccess) : {},
             createdAt: savedUser.createdAt,
@@ -555,12 +621,35 @@ const updateAdminUser = async (req, res) => {
             return res.status(400).json({ message: 'La fecha de vencimiento del acceso no es válida.' });
         }
 
+        const changedFields = [];
+        const previousAccessExpiry = userToUpdate.accessExpiresOn || null;
+        if (username && username.trim() !== userToUpdate.username) changedFields.push('username');
+        if (email && email.trim() !== userToUpdate.email) changedFields.push('email');
+        if (phone !== undefined && (phone?.trim?.() || '') !== (userToUpdate.phone || '')) changedFields.push('phone');
+        if (role && requestedRole !== targetRole) changedFields.push('role');
+        if (hasAccessExpiry && (accessExpiresOn || null) !== (userToUpdate.accessExpiresOn || null)) {
+            changedFields.push('accessExpiresOn');
+        }
+
         if (username) userToUpdate.username = username.trim();
         if (email) userToUpdate.email = email.trim();
         if (phone !== undefined) userToUpdate.phone = phone?.trim?.() || '';
         if (role) userToUpdate.role = requestedRole;
         if (hasAccessExpiry) userToUpdate.accessExpiresOn = accessExpiresOn || null;
         const savedUser = await userToUpdate.save();
+        const auditDetails = { changedFields };
+        if (changedFields.includes('role')) {
+            auditDetails.roleChange = { from: targetRole, to: requestedRole };
+        }
+        if (changedFields.includes('accessExpiresOn')) {
+            auditDetails.accessExpiryChange = {
+                from: previousAccessExpiry,
+                to: savedUser.accessExpiresOn || null
+            };
+        }
+        const auditWarning = changedFields.length
+            ? await recordAdminAction(req, 'user_updated', savedUser, auditDetails)
+            : null;
         return res.json({
             id: savedUser._id,
             username: savedUser.username,
@@ -571,6 +660,7 @@ const updateAdminUser = async (req, res) => {
             mustChangePassword: savedUser.mustChangePassword === true,
             accessExpiresOn: savedUser.accessExpiresOn || null,
             accessDaysRemaining: getAccessDaysRemaining(savedUser.accessExpiresOn),
+            auditWarning,
             pageAccess: savedUser.pageAccess ? Object.fromEntries(savedUser.pageAccess) : {},
             createdAt: savedUser.createdAt,
             updatedAt: savedUser.updatedAt
@@ -606,10 +696,14 @@ const resetAdminUserPassword = async (req, res) => {
         targetUser.mustChangePassword = true;
         targetUser.sessionVersion = (targetUser.sessionVersion || 0) + 1;
         await targetUser.save();
+        const auditWarning = await recordAdminAction(req, 'user_password_reset', targetUser, {
+            mustChangePassword: true
+        });
 
         return res.json({
             message: 'Se generó una contraseña temporal. El usuario deberá cambiarla al ingresar.',
             user: { id: targetUser._id, username: targetUser.username },
+            auditWarning,
             temporaryPassword
         });
     } catch (error) {
@@ -628,8 +722,15 @@ const deleteAdminUser = async (req, res) => {
         }
 
         const currentUser = await User.findById(req.user.id).select('role');
+        if (!currentUser) {
+            return res.status(401).json({ message: 'Sesión inválida.' });
+        }
         const currentRole = normalizeRole(currentUser.role);
         const targetRole = normalizeRole(targetUser.role);
+
+        if (currentRole !== 'superAdmin') {
+            return res.status(403).json({ message: 'Solo un super administrador puede borrar usuarios definitivamente. Desactivá la cuenta para revocar el acceso.' });
+        }
 
         if (!await canEditUser(req.user.id, req.params.id, currentRole)) {
             if (targetRole === 'superAdmin') {
@@ -645,7 +746,10 @@ const deleteAdminUser = async (req, res) => {
         }
 
         await User.findByIdAndDelete(req.params.id);
-        return res.json({ message: 'Usuario eliminado correctamente.' });
+        const auditWarning = await recordAdminAction(req, 'user_deleted', targetUser, {
+            role: targetRole
+        });
+        return res.json({ message: 'Usuario eliminado correctamente.', auditWarning });
     } catch (error) {
         return res.status(500).json({ message: error.message || 'No se pudo eliminar el usuario.' });
     }
@@ -657,6 +761,9 @@ const toggleUserAccess = async (req, res) => {
 
     const { id } = req.params;
     const { isActive } = req.body;
+    if (isActive !== undefined && typeof isActive !== 'boolean') {
+        return res.status(400).json({ message: 'El estado de acceso debe ser booleano.' });
+    }
 
     try {
         const targetUser = await User.findById(id);
@@ -680,8 +787,15 @@ const toggleUserAccess = async (req, res) => {
             return res.status(403).json({ message: 'No puedes deshabilitar tu propia cuenta.' });
         }
 
-        targetUser.isActive = isActive !== undefined ? isActive : !targetUser.isActive;
+        const previousIsActive = targetUser.isActive !== false;
+        targetUser.isActive = isActive !== undefined ? isActive : !previousIsActive;
         await targetUser.save();
+        const auditWarning = previousIsActive !== targetUser.isActive
+            ? await recordAdminAction(req, 'user_access_changed', targetUser, {
+                from: previousIsActive,
+                to: targetUser.isActive
+            })
+            : null;
 
         return res.json({
             message: `Usuario ${targetUser.isActive ? 'habilitado' : 'deshabilitado'} correctamente.`,
@@ -691,7 +805,8 @@ const toggleUserAccess = async (req, res) => {
                 email: targetUser.email,
                 role: normalizeRole(targetUser.role),
                 isActive: targetUser.isActive
-            }
+            },
+            auditWarning
         });
     } catch (error) {
         return res.status(500).json({ message: error.message || 'No se pudo cambiar el acceso del usuario.' });
@@ -705,9 +820,14 @@ const togglePageAccess = async (req, res) => {
     const { id, page } = req.params;
     const { access } = req.body;
 
-    console.log('[togglePageAccess] Request:', { id, page, access, body: req.body, accessType: typeof access });
-
     try {
+        if (!PAGE_ACCESS_KEYS.includes(page)) {
+            return res.status(400).json({ message: 'La página indicada no existe.' });
+        }
+        if (typeof access !== 'boolean') {
+            return res.status(400).json({ message: 'El permiso de acceso debe ser booleano.' });
+        }
+
         const targetUser = await User.findById(id);
         if (!targetUser) {
             return res.status(404).json({ message: 'Usuario no encontrado.' });
@@ -733,23 +853,21 @@ const togglePageAccess = async (req, res) => {
             targetUser.pageAccess = new Map();
         }
 
-        const currentAccess = targetUser.pageAccess.get(page) || { access: true, order: 0 };
-        console.log('[togglePageAccess] Current access (raw):', currentAccess, 'typeof:', typeof currentAccess);
-        
-        // Ensure we get the access value correctly (handles both plain object and Mongoose document)
-        const currentAccessValue = currentAccess.access !== undefined ? currentAccess.access : true;
-        const newAccessValue = access !== undefined ? access : !currentAccessValue;
-        
-        console.log('[togglePageAccess] Current access value:', currentAccessValue, 'New access value:', newAccessValue);
-        
-        // Create new object explicitly to avoid Mongoose document issues
-        const newAccessObj = { access: newAccessValue, order: currentAccess.order || 0 };
+        const currentAccess = targetUser.pageAccess.get(page);
+        const currentAccessValue = getPageAccessValue(currentAccess);
+        const newAccessObj = { access, order: currentAccess?.order || 0 };
         targetUser.pageAccess.set(page, newAccessObj);
         targetUser.markModified('pageAccess');
         await targetUser.save();
 
         const updatedAccess = targetUser.pageAccess.get(page);
-        console.log('[togglePageAccess] Updated access (raw):', updatedAccess);
+        const auditWarning = currentAccessValue !== access
+            ? await recordAdminAction(req, 'user_page_access_changed', targetUser, {
+                page,
+                from: currentAccessValue,
+                to: access
+            })
+            : null;
 
         return res.json({
             message: `Acceso a ${page} ${updatedAccess.access ? 'habilitado' : 'deshabilitado'} correctamente.`,
@@ -757,10 +875,70 @@ const togglePageAccess = async (req, res) => {
                 id: targetUser._id,
                 username: targetUser.username,
                 pageAccess: Object.fromEntries(targetUser.pageAccess)
-            }
+            },
+            auditWarning
         });
     } catch (error) {
         return res.status(500).json({ message: error.message || 'No se pudo cambiar el acceso de la página.' });
+    }
+};
+
+const applyPageAccessProfile = async (req, res) => {
+    const isAdmin = await ensureAdminAccess(req, res);
+    if (!isAdmin) return;
+
+    const { id } = req.params;
+    const { profile } = req.body;
+    const enabledPages = PAGE_ACCESS_PROFILES[profile];
+    if (!enabledPages) {
+        return res.status(400).json({ message: 'El perfil de permisos indicado no existe.' });
+    }
+
+    try {
+        const [targetUser, currentUser] = await Promise.all([
+            User.findById(id),
+            User.findById(req.user.id).select('role')
+        ]);
+        if (!targetUser) return res.status(404).json({ message: 'Usuario no encontrado.' });
+        if (!currentUser) return res.status(401).json({ message: 'Sesión inválida.' });
+
+        const currentRole = normalizeRole(currentUser.role);
+        if (!await canEditUser(req.user.id, id, currentRole)) {
+            return res.status(403).json({ message: 'No tienes permisos para modificar los accesos de este usuario.' });
+        }
+
+        const enabledPageSet = new Set(enabledPages);
+        const existingPageAccess = targetUser.pageAccess || new Map();
+        const changedPages = PAGE_ACCESS_KEYS.filter((pageKey) => (
+            getPageAccessValue(existingPageAccess.get(pageKey)) !== enabledPageSet.has(pageKey)
+        ));
+        targetUser.pageAccess = new Map(PAGE_ACCESS_KEYS.map((pageKey) => {
+            const existing = existingPageAccess.get(pageKey);
+            return [pageKey, {
+                access: enabledPageSet.has(pageKey),
+                order: existing?.order || 0
+            }];
+        }));
+        targetUser.markModified('pageAccess');
+        await targetUser.save();
+        const auditWarning = changedPages.length
+            ? await recordAdminAction(req, 'user_page_access_profile_changed', targetUser, {
+                profile,
+                changedPages
+            })
+            : null;
+
+        return res.json({
+            message: 'Perfil de permisos aplicado correctamente.',
+            user: {
+                id: targetUser._id,
+                username: targetUser.username,
+                pageAccess: Object.fromEntries(targetUser.pageAccess)
+            },
+            auditWarning
+        });
+    } catch (error) {
+        return res.status(500).json({ message: error.message || 'No se pudo aplicar el perfil de permisos.' });
     }
 };
 
@@ -788,6 +966,8 @@ module.exports = {
     changePassword,
     logout,
     profile,
+    getUserPreferences,
+    updateUserPreferences,
     updateProfileAvatar,
     findUsers,
     getAdminUsers,
@@ -796,5 +976,6 @@ module.exports = {
     resetAdminUserPassword,
     deleteAdminUser,
     toggleUserAccess,
-    togglePageAccess
+    togglePageAccess,
+    applyPageAccessProfile
 }
