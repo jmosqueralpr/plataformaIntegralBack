@@ -12,6 +12,7 @@ const Base = require('../../models/base.model');
 const BaseAnual = require('../../models/baseAnual.model');
 const BaseEvento = require('../../models/baseEvento.model');
 const { getStoredPhotoPath } = require('../basePhotoStorage');
+const { formatCampaignYearLabel, getCurrentCampaignStartYear } = require('../../utils/campaignPeriod');
 
 const { getStatus } = require('../../utils/tcpMonitor');
 
@@ -325,12 +326,18 @@ function getCampaignStatus(campaign) {
     || (campaign.enviado ? '📦 Enviada' : '⏳ Pendiente de envío');
 }
 
+function formatTelegramCampaignLabel(year, includeCurrentMarker = false) {
+  const isCurrentCampaign = Number(year) === getCurrentCampaignStartYear();
+  const label = formatCampaignYearLabel(year);
+  return includeCurrentMarker && isCurrentCampaign ? `${label} · ⭐ Actual` : label;
+}
+
 function buildBaseDetailsKeyboard(baseId, campaigns, photoCount = 0) {
   const yearButtons = campaigns
     .map((campaign) => Number(campaign.anio))
     .filter(Number.isInteger)
     .map((year) => ({
-      text: String(year),
+      text: formatTelegramCampaignLabel(year, true),
       callback_data: `bases_campania_${baseId}_${year}`
     }));
 
@@ -358,7 +365,7 @@ function buildCampaignDetailsText(base, campaign) {
   };
 
   const sections = [
-    `🧊 <b>${escapeTelegramValue(base.nombre_base, 100)}</b>\n🗓️ <b>Campaña ${campaign.anio}</b>`,
+    `🧊 <b>${escapeTelegramValue(base.nombre_base, 100)}</b>\n🗓️ <b>Campaña ${formatTelegramCampaignLabel(campaign.anio, true)}</b>`,
     `🚦 <b>Estado:</b> ${escapeTelegramValue(getCampaignStatus(campaign), 100)}`
   ];
   const needs = formatOptionalTelegramField('Necesidades', campaign.necesidades_campania);
@@ -450,7 +457,7 @@ async function mostrarBase(chatId, messageId, baseId) {
   );
   sections.push(
     campaigns.length
-      ? '🗓️ <b>Campañas disponibles</b>\nElegí el año en los botones.'
+      ? '🗓️ <b>Campañas disponibles</b>\nElegí una campaña en los botones.'
       : '🗓️ No hay campañas anuales registradas.'
   );
   sections.push(`🕒 <b>Última actualización de datos:</b> ${formatBaseUpdatedDate(base)}`);
@@ -655,7 +662,7 @@ async function enviarAlbumFotosBase(chatId, baseId, requestedPage = 0) {
 
 function buildSummaryKeyboard(years) {
   const yearButtons = years.map((year) => ({
-    text: String(year),
+    text: formatTelegramCampaignLabel(year, true),
     callback_data: `bases_resumen_anio_${year}`
   }));
   const keyboard = chunkInlineButtons(yearButtons, 3);
@@ -676,7 +683,7 @@ async function mostrarSelectorAnioResumen(chatId, messageId) {
   return editTelegramMessage(
     chatId,
     messageId,
-    '📊 <b>Resumen general</b>\nElegí el año de campaña para consultar:',
+    '📊 <b>Resumen general</b>\nElegí una campaña para consultar:',
     buildSummaryKeyboard(years)
   );
 }
@@ -704,7 +711,9 @@ async function mostrarResumenBases(chatId, messageId, year, years) {
   });
   if (bases.length > 25) rows.push(`… y ${bases.length - 25} bases más`);
 
-  const heading = year === null ? 'Resumen general de bases' : `Resumen general · Campaña ${year}`;
+  const heading = year === null
+    ? 'Resumen general de bases'
+    : `Resumen general · Campaña ${formatTelegramCampaignLabel(year, true)}`;
   const text = [
     `🧊 <b>${heading}</b>`,
     `Bases registradas: ${bases.length}`,
