@@ -7,6 +7,9 @@ const Expiration = require('../../models/expiration.model');
 const Solution = require('../../models/solution.model');
 const Task = require('../../models/task.model');
 const TelegramSession = require('../../models/telegramSession.model');
+const Base = require('../../models/base.model');
+const BaseAnual = require('../../models/baseAnual.model');
+const BaseEvento = require('../../models/baseEvento.model');
 
 const { getStatus } = require('../../utils/tcpMonitor');
 
@@ -165,6 +168,7 @@ const TELEGRAM_MENUS = {
     [{ text: '🔎 Buscar soluciones', callback_data: 'buscar_solución' }],
     [{ text: '📋 Tareas', callback_data: 'menu_tareas' }],
     [{ text: '📅 Vencimientos', callback_data: 'menu_vencimientos' }],
+    [{ text: '🧊 Bases Antárticas', callback_data: 'menu_bases' }],
     [{ text: '👤 Mi perfil', callback_data: 'ver_perfil' }]
   ],
   tasks: [
@@ -177,7 +181,18 @@ const TELEGRAM_MENUS = {
     [{ text: '➕ Agendar vencimiento', callback_data: 'crear_vencimiento' }],
     [{ text: '🔔 Mis alertas', callback_data: '/mis_alertas' }],
     [{ text: '↩️ Menú principal', callback_data: 'mostrar_menu' }]
+  ],
+  bases: [
+    [{ text: '🔎 Consultar una base', callback_data: 'bases_consultar' }],
+    [{ text: '📊 Resumen general', callback_data: 'bases_resumen' }],
+    [{ text: '↩️ Menú principal', callback_data: 'mostrar_menu' }]
   ]
+};
+
+const TELEGRAM_MENU_TITLES = {
+  tasks: '📋 Tareas',
+  expirations: '📅 Vencimientos',
+  bases: '🧊 Bases Antárticas'
 };
 
 function mostrarMenu(chatId, customText = '¡Hola! ¿Qué te gustaría hacer?', messageId) {
@@ -190,12 +205,292 @@ function mostrarMenu(chatId, customText = '¡Hola! ¿Qué te gustaría hacer?', 
 
 function mostrarSubmenu(chatId, messageId, menuName) {
   const menu = TELEGRAM_MENUS[menuName];
-  const text = menuName === 'tasks' ? '📋 Tareas' : '📅 Vencimientos';
-  return bot.editMessageText(text, {
+  return bot.editMessageText(TELEGRAM_MENU_TITLES[menuName], {
     chat_id: chatId,
     message_id: messageId,
     reply_markup: { inline_keyboard: menu }
   });
+}
+
+function escapeTelegramValue(value, maxLength = 400) {
+  const text = value === undefined || value === null ? '' : String(value).trim();
+  if (!text) return 'Sin información';
+  const escapedText = escapeHtml(text);
+  if (escapedText.length <= maxLength) return escapedText;
+
+  let endIndex = maxLength - 3;
+  const lastAmpersand = escapedText.lastIndexOf('&', endIndex);
+  const lastSemicolon = escapedText.lastIndexOf(';', endIndex);
+  if (lastAmpersand > lastSemicolon) endIndex = lastAmpersand;
+  return `${escapedText.slice(0, endIndex)}...`;
+}
+
+function chunkInlineButtons(buttons, rowSize = 2) {
+  const rows = [];
+  for (let index = 0; index < buttons.length; index += rowSize) {
+    rows.push(buttons.slice(index, index + rowSize));
+  }
+  return rows;
+}
+
+function editTelegramMessage(chatId, messageId, text, inlineKeyboard) {
+  return bot.editMessageText(text, {
+    chat_id: chatId,
+    message_id: messageId,
+    parse_mode: 'HTML',
+    reply_markup: { inline_keyboard: inlineKeyboard }
+  }).catch((error) => {
+    const description = error && error.response && error.response.body
+      ? error.response.body.description
+      : '';
+    if (
+      description === 'Bad Request: message is not modified'
+      || (error.message && error.message.includes('message is not modified'))
+    ) {
+      return;
+    }
+    throw error;
+  });
+}
+
+function unresolvedEventsFilter(baseId) {
+  return {
+    base_id: baseId,
+    fecha_resolucion: null
+  };
+}
+
+function formatTelegramDate(value) {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? 'Fecha desconocida' : date.toISOString().slice(0, 10);
+}
+
+function formatBaseUpdatedDate(base) {
+  const value = base.informacion_general_actualizada_en || base.updatedAt || base.createdAt;
+  if (!value) return '-';
+
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return '-';
+
+  return date.toLocaleDateString('es-AR', {
+    day: '2-digit',
+    month: '2-digit',
+    year: 'numeric',
+    timeZone: 'America/Argentina/Buenos_Aires'
+  });
+}
+
+function getCampaignStatus(campaign) {
+  const statusLabels = {
+    planificada: 'Planificada',
+    enviada: 'Enviada',
+    recibida: 'Recibida',
+    cerrada: 'Cerrada'
+  };
+  return statusLabels[campaign.estado_campania]
+    || (campaign.enviado ? 'Enviada' : 'Pendiente de envío');
+}
+
+function buildBaseDetailsKeyboard(baseId, campaigns) {
+  const yearButtons = campaigns
+    .map((campaign) => Number(campaign.anio))
+    .filter(Number.isInteger)
+    .map((year) => ({
+      text: String(year),
+      callback_data: `bases_campania_${baseId}_${year}`
+    }));
+
+  const keyboard = chunkInlineButtons(yearButtons, 3);
+  keyboard.push([{ text: '↩️ Elegir otra base', callback_data: 'bases_consultar' }]);
+  keyboard.push([{ text: '📊 Resumen general', callback_data: 'bases_resumen' }]);
+  keyboard.push([{ text: '↩️ Menú de bases', callback_data: 'menu_bases' }]);
+  return keyboard;
+}
+
+function buildCampaignDetailsText(base, campaign) {
+  const formatItems = (items, showPrepared = false) => {
+    if (!Array.isArray(items) || items.length === 0) return 'Sin información';
+    const lines = items.slice(0, 8).map((item) => {
+      const preparedText = showPrepared ? ` — ${item.preparado ? 'preparado' : 'pendiente'}` : '';
+      const quantity = String(item.cantidad || 1).slice(0, 20);
+      return `• ${escapeTelegramValue(item.nombre, 100)} × ${quantity}${preparedText}`;
+    });
+    if (items.length > 8) lines.push(`… y ${items.length - 8} más`);
+    return lines.join('\n');
+  };
+
+  return [
+    `🧊 <b>${escapeTelegramValue(base.nombre_base, 100)} · Campaña ${campaign.anio}</b>`,
+    `Estado: ${escapeTelegramValue(getCampaignStatus(campaign), 100)}`,
+    `Necesidades: ${escapeTelegramValue(campaign.necesidades_campania)}`,
+    `<b>Materiales a enviar:</b>\n${formatItems(campaign.a_enviar, true)}`,
+    `<b>Elementos recibidos:</b>\n${formatItems(campaign.elementos_entregados)}`,
+    `<b>Tareas ejecutadas:</b>\n${escapeTelegramValue(campaign.tareas_ejecutadas)}`,
+    `<b>Tareas pendientes:</b>\n${escapeTelegramValue(campaign.tareas_pendientes)}`
+  ].join('\n\n');
+}
+
+async function mostrarBasesDisponibles(chatId, messageId) {
+  const bases = await Base.find({})
+    .select('nombre_base tipo_base')
+    .sort({ nombre_base: 1 })
+    .lean();
+
+  if (!bases.length) {
+    return editTelegramMessage(chatId, messageId, 'No hay bases registradas.', [
+      [{ text: '↩️ Menú de bases', callback_data: 'menu_bases' }]
+    ]);
+  }
+
+  const buttons = bases.map((base) => {
+    const name = base.nombre_base || 'Base sin nombre';
+    const label = name.length > 36 ? `${name.slice(0, 33)}...` : name;
+    return {
+      text: label,
+      callback_data: `bases_base_${base._id}`
+    };
+  });
+
+  const keyboard = chunkInlineButtons(buttons);
+  keyboard.push([{ text: '📊 Resumen general', callback_data: 'bases_resumen' }]);
+  keyboard.push([{ text: '↩️ Menú de bases', callback_data: 'menu_bases' }]);
+  return editTelegramMessage(chatId, messageId, '🧊 <b>Elegí una base antártica:</b>', keyboard);
+}
+
+async function mostrarBase(chatId, messageId, baseId) {
+  const base = await Base.findById(baseId).lean();
+  if (!base) {
+    return editTelegramMessage(chatId, messageId, 'No encontré esa base.', [
+      [{ text: '↩️ Elegir otra base', callback_data: 'bases_consultar' }]
+    ]);
+  }
+
+  const eventFilter = unresolvedEventsFilter(base._id);
+  const [campaigns, openEventCount, openEvents] = await Promise.all([
+    BaseAnual.find({ base_id: base._id }).select('anio').sort({ anio: -1 }).lean(),
+    BaseEvento.countDocuments(eventFilter),
+    BaseEvento.find(eventFilter).sort({ fecha_evento: -1 }).limit(5).lean()
+  ]);
+  const eventLines = openEvents.length
+    ? openEvents.map((event) => (
+      `• ${formatTelegramDate(event.fecha_evento)} — <b>${escapeTelegramValue(event.titulo_evento, 100)}</b>`
+      + (event.descripcion_evento ? `: ${escapeTelegramValue(event.descripcion_evento, 180)}` : '')
+    ))
+    : ['No hay eventos pendientes de resolución.'];
+  if (openEventCount > openEvents.length) {
+    eventLines.push(`… y ${openEventCount - openEvents.length} eventos anteriores`);
+  }
+
+  const text = [
+    `🧊 <b>${escapeTelegramValue(base.nombre_base, 100)}</b>`,
+    `Tipo: ${escapeTelegramValue(base.tipo_base, 100)}`,
+    `Descripción: ${escapeTelegramValue(base.descripcion_base)}`,
+    `Contacto: ${escapeTelegramValue(base.nombre_comunicante, 100)} · ${escapeTelegramValue(base.tel_comunicante, 100)}`,
+    `AIS RX: ${escapeTelegramValue(base.descripcion_ais_rx)}`,
+    `AIS TX: ${escapeTelegramValue(base.descripcion_ais_tx)}`,
+    `<b>Eventos pendientes (${openEventCount}):</b>\n${eventLines.join('\n')}`,
+    campaigns.length ? '<b>Elegí el año de campaña:</b>' : 'No hay campañas anuales registradas.',
+    `<b>Última actualización de datos:</b> ${formatBaseUpdatedDate(base)}`
+  ].join('\n\n');
+
+  return editTelegramMessage(
+    chatId,
+    messageId,
+    text,
+    buildBaseDetailsKeyboard(base._id, campaigns)
+  );
+}
+
+async function mostrarCampaniaBase(chatId, messageId, baseId, year) {
+  const [base, campaign, campaigns] = await Promise.all([
+    Base.findById(baseId).lean(),
+    BaseAnual.findOne({ base_id: baseId, anio: year }).lean(),
+    BaseAnual.find({ base_id: baseId }).select('anio').sort({ anio: -1 }).lean()
+  ]);
+
+  if (!base) {
+    return editTelegramMessage(chatId, messageId, 'No encontré esa base.', [
+      [{ text: '↩️ Elegir otra base', callback_data: 'bases_consultar' }]
+    ]);
+  }
+  if (!campaign) {
+    return editTelegramMessage(
+      chatId,
+      messageId,
+      `No hay una campaña registrada para ${escapeTelegramValue(base.nombre_base, 100)} en ${year}.`,
+      buildBaseDetailsKeyboard(base._id, campaigns)
+    );
+  }
+
+  return editTelegramMessage(
+    chatId,
+    messageId,
+    buildCampaignDetailsText(base, campaign),
+    buildBaseDetailsKeyboard(base._id, campaigns)
+  );
+}
+
+function buildSummaryKeyboard(years) {
+  const yearButtons = years.map((year) => ({
+    text: String(year),
+    callback_data: `bases_resumen_anio_${year}`
+  }));
+  const keyboard = chunkInlineButtons(yearButtons, 3);
+  keyboard.push([{ text: '↩️ Menú de bases', callback_data: 'menu_bases' }]);
+  return keyboard;
+}
+
+async function mostrarSelectorAnioResumen(chatId, messageId) {
+  const years = (await BaseAnual.distinct('anio'))
+    .map(Number)
+    .filter(Number.isInteger)
+    .sort((left, right) => right - left);
+
+  if (!years.length) {
+    return mostrarResumenBases(chatId, messageId, null, []);
+  }
+
+  return editTelegramMessage(
+    chatId,
+    messageId,
+    '📊 <b>Resumen general</b>\nElegí el año de campaña para consultar:',
+    buildSummaryKeyboard(years)
+  );
+}
+
+async function mostrarResumenBases(chatId, messageId, year, years) {
+  const [bases, campaigns, eventCounts] = await Promise.all([
+    Base.find({}).select('nombre_base').sort({ nombre_base: 1 }).lean(),
+    year === null ? [] : BaseAnual.find({ anio: year }).select('base_id estado_campania enviado').lean(),
+    BaseEvento.aggregate([
+      { $match: { fecha_resolucion: null } },
+      { $group: { _id: '$base_id', count: { $sum: 1 } } }
+    ])
+  ]);
+
+  const campaignByBase = new Map(campaigns.map((campaign) => [String(campaign.base_id), campaign]));
+  const eventsByBase = new Map(eventCounts.map((entry) => [String(entry._id), entry.count]));
+  const totalOpenEvents = eventCounts.reduce((sum, entry) => sum + entry.count, 0);
+  const rows = bases.slice(0, 25).map((base) => {
+    const campaign = campaignByBase.get(String(base._id));
+    const status = campaign
+      ? getCampaignStatus(campaign)
+      : (year === null ? 'Sin campaña registrada' : 'Sin campaña en ese año');
+    const openEvents = eventsByBase.get(String(base._id)) || 0;
+    return `• ${escapeTelegramValue(base.nombre_base, 40)} — ${escapeTelegramValue(status, 80)} · ${openEvents} eventos pendientes`;
+  });
+  if (bases.length > 25) rows.push(`… y ${bases.length - 25} bases más`);
+
+  const heading = year === null ? 'Resumen general de bases' : `Resumen general · Campaña ${year}`;
+  const text = [
+    `🧊 <b>${heading}</b>`,
+    `Bases registradas: ${bases.length}`,
+    `Eventos pendientes de resolución: ${totalOpenEvents}`,
+    '',
+    ...rows
+  ].join('\n');
+
+  return editTelegramMessage(chatId, messageId, text, buildSummaryKeyboard(years));
 }
 
 function clearPendingFlows(chatId) {
@@ -318,7 +613,8 @@ bot.onText(/\/help/, async (msg) => {
     '• abrir la plataforma',
     '• consultar y crear tareas',
     '• consultar vencimientos y configurar alertas',
-    '• buscar soluciones técnicas'
+    '• buscar soluciones técnicas',
+    '• consultar bases antárticas, campañas y eventos'
   ].join('\n');
 
   return bot.sendMessage(chatId, helpText);
@@ -788,9 +1084,50 @@ bot.on('callback_query', async (query) => {
     return mostrarMenu(chatId, '📋 Menú principal', query.message.message_id);
   }
 
-  if (data === 'menu_tareas' || data === 'menu_vencimientos') {
-    const menuName = data === 'menu_tareas' ? 'tasks' : 'expirations';
+  if (data === 'menu_tareas' || data === 'menu_vencimientos' || data === 'menu_bases') {
+    const menuName = {
+      menu_tareas: 'tasks',
+      menu_vencimientos: 'expirations',
+      menu_bases: 'bases'
+    }[data];
     return mostrarSubmenu(chatId, query.message.message_id, menuName);
+  }
+
+  if (data === 'bases_consultar') {
+    return mostrarBasesDisponibles(chatId, query.message.message_id);
+  }
+
+  if (data === 'bases_resumen') {
+    return mostrarSelectorAnioResumen(chatId, query.message.message_id);
+  }
+
+  const summaryYearMatch = data.match(/^bases_resumen_anio_(\d{4})$/);
+  if (summaryYearMatch) {
+    const years = (await BaseAnual.distinct('anio'))
+      .map(Number)
+      .filter(Number.isInteger)
+      .sort((left, right) => right - left);
+    return mostrarResumenBases(
+      chatId,
+      query.message.message_id,
+      Number(summaryYearMatch[1]),
+      years
+    );
+  }
+
+  const baseMatch = data.match(/^bases_base_([a-f\d]{24})$/i);
+  if (baseMatch) {
+    return mostrarBase(chatId, query.message.message_id, baseMatch[1]);
+  }
+
+  const campaignMatch = data.match(/^bases_campania_([a-f\d]{24})_(\d{4})$/i);
+  if (campaignMatch) {
+    return mostrarCampaniaBase(
+      chatId,
+      query.message.message_id,
+      campaignMatch[1],
+      Number(campaignMatch[2])
+    );
   }
 
   if (data === '/mis_alertas') {
