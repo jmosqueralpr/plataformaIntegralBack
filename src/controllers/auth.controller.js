@@ -4,6 +4,7 @@ const User = require('../models/user.model.js');
 const Expiration = require('../models/expiration.model.js');
 const bcrypt = require('bcryptjs');
 const createAccessToken = require('../libs/jwt.js');
+const { isValidAccessExpiryDate, getAccessDaysRemaining } = require('../utils/accessPeriod.js');
 
 const normalizeRole = (role = 'user') => {
     const value = String(role || 'user').trim();
@@ -168,6 +169,13 @@ const login = async (req, res) => { //Le agrege a la funcion async porque necesi
             return res.status(403).json({ message: "Tu cuenta ha sido deshabilitada. Contactá al administrador." });
         }
 
+        const accessDaysRemaining = getAccessDaysRemaining(userFound.accessExpiresOn);
+        if (accessDaysRemaining !== null && accessDaysRemaining < 0) {
+            return res.status(403).json({
+                message: 'El período de acceso de tu cuenta venció. Contactá al administrador.',
+                accessExpired: true
+            });
+        }
  
         const token = await createAccessToken.createAccessToken({
             id: userFound._id,
@@ -228,6 +236,8 @@ const login = async (req, res) => { //Le agrege a la funcion async porque necesi
             email: userFound.email,
             role: userFound.role,
             mustChangePassword: userFound.mustChangePassword === true,
+            accessExpiresOn: userFound.accessExpiresOn || null,
+            accessDaysRemaining,
             createdAt: userFound.createdAt,
             updatedAt: userFound.updatedAt,
             expirationSummary
@@ -235,7 +245,7 @@ const login = async (req, res) => { //Le agrege a la funcion async porque necesi
 
     } catch (error) {
         
-        res.status(500).json( { messaje: error.messaje } );
+        res.status(500).json({ message: error.message || 'No se pudo iniciar sesión.' });
         
     }
     
@@ -435,6 +445,8 @@ const getAdminUsers = async (req, res) => {
             phone: user.phone || '',
             isActive: user.isActive !== false,
             mustChangePassword: user.mustChangePassword === true,
+            accessExpiresOn: user.accessExpiresOn || null,
+            accessDaysRemaining: getAccessDaysRemaining(user.accessExpiresOn),
             pageAccess: user.pageAccess ? Object.fromEntries(user.pageAccess) : {},
             createdAt: user.createdAt,
             updatedAt: user.updatedAt
@@ -448,11 +460,14 @@ const createAdminUser = async (req, res) => {
     const isAdmin = await ensureAdminAccess(req, res);
     if (!isAdmin) return;
 
-    const { username, email, role = 'user', phone = '' } = req.body;
+    const { username, email, role = 'user', phone = '', accessExpiresOn = null } = req.body;
     const requestedRole = normalizeRole(role);
 
     if (!username || !email) {
         return res.status(400).json({ message: 'Nombre y email son obligatorios.' });
+    }
+    if (accessExpiresOn !== null && accessExpiresOn !== '' && !isValidAccessExpiryDate(accessExpiresOn)) {
+        return res.status(400).json({ message: 'La fecha de vencimiento del acceso no es válida.' });
     }
     if (requestedRole === 'superAdmin' && !await ensureSuperAdminAccess(req, res)) {
         return;
@@ -474,6 +489,7 @@ const createAdminUser = async (req, res) => {
             password: await bcrypt.hash(temporaryPassword, 10),
             role: requestedRole,
             mustChangePassword: true,
+            accessExpiresOn: accessExpiresOn || null,
             phone: phone?.trim?.() || ''
         });
 
@@ -486,6 +502,8 @@ const createAdminUser = async (req, res) => {
             phone: savedUser.phone || '',
             isActive: savedUser.isActive !== false,
             mustChangePassword: true,
+            accessExpiresOn: savedUser.accessExpiresOn || null,
+            accessDaysRemaining: getAccessDaysRemaining(savedUser.accessExpiresOn),
             temporaryPassword,
             pageAccess: savedUser.pageAccess ? Object.fromEntries(savedUser.pageAccess) : {},
             createdAt: savedUser.createdAt,
@@ -523,7 +541,8 @@ const updateAdminUser = async (req, res) => {
             return res.status(403).json({ message: 'No tienes permisos para editar este usuario.' });
         }
 
-        const { username, email, password, role, phone } = req.body;
+        const { username, email, password, role, phone, accessExpiresOn } = req.body;
+        const hasAccessExpiry = Object.prototype.hasOwnProperty.call(req.body, 'accessExpiresOn');
         const requestedRole = role ? normalizeRole(role) : targetRole;
         if (requestedRole === 'superAdmin' && currentRole !== 'superAdmin') {
             return res.status(403).json({ message: 'Solo un super administrador puede asignar ese rol.' });
@@ -531,11 +550,16 @@ const updateAdminUser = async (req, res) => {
         if (password !== undefined) {
             return res.status(400).json({ message: 'Usá la opción de restablecimiento para generar una contraseña temporal.' });
         }
+        if (hasAccessExpiry && accessExpiresOn !== null && accessExpiresOn !== '' &&
+            !isValidAccessExpiryDate(accessExpiresOn)) {
+            return res.status(400).json({ message: 'La fecha de vencimiento del acceso no es válida.' });
+        }
 
         if (username) userToUpdate.username = username.trim();
         if (email) userToUpdate.email = email.trim();
         if (phone !== undefined) userToUpdate.phone = phone?.trim?.() || '';
         if (role) userToUpdate.role = requestedRole;
+        if (hasAccessExpiry) userToUpdate.accessExpiresOn = accessExpiresOn || null;
         const savedUser = await userToUpdate.save();
         return res.json({
             id: savedUser._id,
@@ -545,6 +569,8 @@ const updateAdminUser = async (req, res) => {
             phone: savedUser.phone || '',
             isActive: savedUser.isActive !== false,
             mustChangePassword: savedUser.mustChangePassword === true,
+            accessExpiresOn: savedUser.accessExpiresOn || null,
+            accessDaysRemaining: getAccessDaysRemaining(savedUser.accessExpiresOn),
             pageAccess: savedUser.pageAccess ? Object.fromEntries(savedUser.pageAccess) : {},
             createdAt: savedUser.createdAt,
             updatedAt: savedUser.updatedAt
