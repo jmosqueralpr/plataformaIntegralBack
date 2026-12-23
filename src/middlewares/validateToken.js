@@ -1,34 +1,46 @@
 // src/middlewares/validateToken.js
 const jwt = require("jsonwebtoken");
 const { TOKEN_SECRET } = require("../config");
+const User = require("../models/user.model.js");
 
-const authRequired = (req, res, next) => {
-    console.log("Ingreso a authRequired");
+const authRequired = async (req, res, next) => {
+    const { token } = req.cookies || {};
 
-    // Extraer el token de las cookies
-    const { token } = req.cookies;
-    console.log("Token recibido:", token);
-
-    // Verificar si el token existe
     if (!token) {
         return res.status(401).json({ message: "No token, authorization denied" });
     }
 
+    let decoded;
     try {
-        // Verificar el token de forma síncrona (sin callback)
-        const decoded = jwt.verify(token, TOKEN_SECRET);
-        console.log("Token decodificado:", decoded);
-
-        // Asignar los datos del usuario a req.user
-        req.user = decoded;
-        console.log("Usuario asignado a req.user:", req.user);
-
-        console.log("Token Verificado.")
-        // Continuar al siguiente middleware o controlador
-        next();
+        decoded = jwt.verify(token, TOKEN_SECRET);
     } catch (error) {
-        console.error("Error al verificar el token:", error.message);
         return res.status(401).json({ message: "Invalid Token" });
+    }
+
+    try {
+        const user = await User.findById(decoded.id).select("isActive mustChangePassword sessionVersion");
+        if (!user) {
+            return res.status(401).json({ message: "Usuario no encontrado." });
+        }
+        if ((decoded.sessionVersion || 0) !== (user.sessionVersion || 0)) {
+            return res.status(401).json({ message: "La sesión expiró. Iniciá sesión nuevamente." });
+        }
+        if (user.isActive === false) {
+            return res.status(403).json({ message: "Tu cuenta ha sido deshabilitada." });
+        }
+
+        const mustChangePassword = user.mustChangePassword === true;
+        if (mustChangePassword && !(req.method === "PUT" && req.path === "/change-password")) {
+            return res.status(403).json({
+                message: "Debes cambiar tu contraseña temporal para continuar.",
+                mustChangePassword: true
+            });
+        }
+
+        req.user = { ...decoded, mustChangePassword };
+        return next();
+    } catch (error) {
+        return next(error);
     }
 };
 

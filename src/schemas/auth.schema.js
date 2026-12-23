@@ -12,12 +12,13 @@ const registerSchema = z.object({
     }),
     password: z.string({
       required_error: 'Password is required'
-    }).min(6, {
-      message: 'Password must be at least 6 characters'
+    }).min(12, {
+      message: 'Password must be at least 12 characters'
+    }).max(128, {
+      message: 'Password must not exceed 128 characters'
+    }).refine((value) => value.trim().length >= 12, {
+      message: 'Password must contain at least 12 non-whitespace characters'
     }),
-    role: z
-      .enum(['superadmin', 'admin', 'manager', 'coordinator', 'technician', 'user', 'guest'])
-      .optional(),
     phone: z.string()
       .trim()
       .regex(/^\+?\d{7,15}$/, 'Invalid phone number')
@@ -50,6 +51,8 @@ const loginSchema = z.object({
         required_error: "Password is required"
     }).min(6, {
         message: "Password must be at least 6 characters"
+    }).max(128, {
+        message: "Password must not exceed 128 characters"
     })
 });
 
@@ -68,8 +71,12 @@ const changePasswordSchema = z.object({
     }),
     newPassword: z.string({
         required_error: "New password is required"
-    }).min(6, {
-        message: "New password must be at least 6 characters"
+    }).min(12, {
+        message: "New password must be at least 12 characters"
+    }).max(128, {
+        message: "New password must not exceed 128 characters"
+    }).refine((value) => value.trim().length >= 12, {
+        message: "New password must contain at least 12 non-whitespace characters"
     })
 });
 

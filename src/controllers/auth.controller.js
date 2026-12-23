@@ -1,4 +1,5 @@
 
+const crypto = require('crypto');
 const User = require('../models/user.model.js');
 const Expiration = require('../models/expiration.model.js');
 const bcrypt = require('bcryptjs');
@@ -84,10 +85,7 @@ const canEditUser = async (currentUserId, targetUserId, currentRole) => {
 
 const register = async (req, res) => { //Le agrege a la funcion async porque necesito el await para guardar en mongoDB. Ademas lo que es asincrono lo guardo en un try/catch.
 
-    const { email, password, username, phone, telegramChatId, role } = req.body; //Extraigo los datos que necesito del body.
-    console.log( email, username );
-
-    const normalizedRole = normalizeRole(role);
+    const { email, password, username, phone, telegramChatId } = req.body; //Extraigo los datos que necesito del body.
     const passwordHash = await bcrypt.hash(password, 10); //Encripto la contraseña y la guardo en la variabla hash
 
     try {
@@ -95,7 +93,7 @@ const register = async (req, res) => { //Le agrege a la funcion async porque nec
             username,
             email,
             password: passwordHash, //Guardo la contraseña como hash.
-            role: normalizedRole,
+            role: 'user',
             phone,
             telegramChatId,
         })
@@ -103,7 +101,12 @@ const register = async (req, res) => { //Le agrege a la funcion async porque nec
         const userSaved = await newUser.save(); //Este save va a guardar el usuario en mongoDB. Ademas se guarda en userSaved para tener los datos del id y de la fecha de creación.
 
 
-        const token = await createAccessToken.createAccessToken( { id:userSaved._id, username: userSaved.username, role: userSaved.role } ); //Genero un token (Ver en libs/jwt.js)
+        const token = await createAccessToken.createAccessToken({
+            id: userSaved._id,
+            username: userSaved.username,
+            role: userSaved.role,
+            sessionVersion: userSaved.sessionVersion
+        });
 
         res.cookie('token', token, {
             httpOnly: true,
@@ -147,8 +150,6 @@ con el json correspondiente:
 const login = async (req, res) => { //Le agrege a la funcion async porque necesito el await para guardar en mongoDB. Ademas lo que es asincrono lo guardo en un try/catch.
 
     const { username, email, password } = req.body; //Extraigo los datos que necesito del body.
-    console.log("Datsos básicos");
-    console.log( username, email, password );
 
     try {
 
@@ -157,15 +158,9 @@ const login = async (req, res) => { //Le agrege a la funcion async porque necesi
             $or: [{ email }, { username }] // Se usa $or para buscar por email o username
           });
 
-        console.log("userFound?")
-        console.log(userFound);
-        //console.log(userFound.password);
         if (!userFound) return res.status(400).json({ message: "User nor found" }); //Si no encuentra usuario termino acá.
         
         const isMatch = await bcrypt.compare(password, userFound.password); //Comparo el password
-        
-        console.log("isMatch");
-        console.log(isMatch);
         
         if (!isMatch) return res.status(400).json({ message: "Invalid credentials" });
 
@@ -174,7 +169,12 @@ const login = async (req, res) => { //Le agrege a la funcion async porque necesi
         }
 
  
-        const token = await createAccessToken.createAccessToken( { id:userFound._id, username: userFound.username, role: userFound.role } ); //Genero un token (Ver en libs/jwt.js) con usuario encontrado.
+        const token = await createAccessToken.createAccessToken({
+            id: userFound._id,
+            username: userFound.username,
+            role: userFound.role,
+            sessionVersion: userFound.sessionVersion
+        });
 
         /* res.cookie('token', token);     //Genero la cookie token. */
         /* Esto es una correccion porque no andaba bien el logout, no borraba la cookie: */
@@ -227,6 +227,7 @@ const login = async (req, res) => { //Le agrege a la funcion async porque necesi
             username: userFound.username,
             email: userFound.email,
             role: userFound.role,
+            mustChangePassword: userFound.mustChangePassword === true,
             createdAt: userFound.createdAt,
             updatedAt: userFound.updatedAt,
             expirationSummary
@@ -258,8 +259,6 @@ con el json del usuario correspondiente:
 const changeEmail = async (req, res) => {
     const { newEmail } = req.body;
 
-    console.log("Intento de cambio de email", newEmail);
-
     try {
         // 1️⃣ Buscar el usuario en la base de datos
         const user = await User.findById(req.user.id);
@@ -273,8 +272,6 @@ const changeEmail = async (req, res) => {
         // 3️⃣ Actualizar el email en la base de datos
         user.email = newEmail;
         const userUpdated = await user.save();
-
-        console.log("Email actualizado a:", userUpdated.email);
 
         // 4️⃣ Responder con los datos actualizados
         res.json({
@@ -298,8 +295,6 @@ const changePassword = async (req, res) => {
 
     const { oldPassword, newPassword } = req.body;
 
-    console.log("Intento de cambio de password", newPassword);
-
     try {
         // 1️⃣ Buscar el usuario en la base de datos
         const user = await User.findById(req.user.id);
@@ -314,19 +309,30 @@ const changePassword = async (req, res) => {
 
         // 4️⃣ Guardar la nueva contraseña en la base de datos
         user.password = hashedPassword;
-        const userUpdated = await user.save();
-
-        //const token = await createAccessToken.createAccessToken({ id:userUpdated._id });
-        console.log(hashedPassword);
-        //res.cookie( 'token', token );
-        // res.json({ message: "Password updated successfully" });
+        user.mustChangePassword = false;
+        user.sessionVersion = (user.sessionVersion || 0) + 1;
+        const savedUser = await user.save();
+        const token = await createAccessToken.createAccessToken({
+            id: savedUser._id,
+            username: savedUser.username,
+            role: savedUser.role,
+            sessionVersion: savedUser.sessionVersion
+        });
+        res.cookie('token', token, {
+            httpOnly: true,
+            secure: process.env.NODE_ENV === 'production',
+            sameSite: 'lax',
+            path: '/',
+            maxAge: 3600000
+        });
         res.json({
             message: "Password updated successfully",
-            id: userUpdated._id,
-            username: userUpdated.username,
-            email: userUpdated.email,
-            createdAt: userUpdated.createdAt,
-            updatedAt: userUpdated.updatedAt
+            id: savedUser._id,
+            username: savedUser.username,
+            email: savedUser.email,
+            mustChangePassword: false,
+            createdAt: savedUser.createdAt,
+            updatedAt: savedUser.updatedAt
         })
 
     } catch (error) {
@@ -428,6 +434,7 @@ const getAdminUsers = async (req, res) => {
             role: normalizeRole(user.role),
             phone: user.phone || '',
             isActive: user.isActive !== false,
+            mustChangePassword: user.mustChangePassword === true,
             pageAccess: user.pageAccess ? Object.fromEntries(user.pageAccess) : {},
             createdAt: user.createdAt,
             updatedAt: user.updatedAt
@@ -441,10 +448,14 @@ const createAdminUser = async (req, res) => {
     const isAdmin = await ensureAdminAccess(req, res);
     if (!isAdmin) return;
 
-    const { username, email, password, role = 'user', phone = '' } = req.body;
+    const { username, email, role = 'user', phone = '' } = req.body;
+    const requestedRole = normalizeRole(role);
 
-    if (!username || !email || !password) {
-        return res.status(400).json({ message: 'Nombre, email y contraseña son obligatorios.' });
+    if (!username || !email) {
+        return res.status(400).json({ message: 'Nombre y email son obligatorios.' });
+    }
+    if (requestedRole === 'superAdmin' && !await ensureSuperAdminAccess(req, res)) {
+        return;
     }
 
     try {
@@ -456,11 +467,13 @@ const createAdminUser = async (req, res) => {
             return res.status(409).json({ message: 'Ya existe un usuario con ese email o nombre de usuario.' });
         }
 
+        const temporaryPassword = crypto.randomBytes(18).toString('hex');
         const newUser = new User({
             username: username.trim(),
             email: email.trim(),
-            password: await bcrypt.hash(password, 10),
-            role: normalizeRole(role),
+            password: await bcrypt.hash(temporaryPassword, 10),
+            role: requestedRole,
+            mustChangePassword: true,
             phone: phone?.trim?.() || ''
         });
 
@@ -472,6 +485,8 @@ const createAdminUser = async (req, res) => {
             role: normalizeRole(savedUser.role),
             phone: savedUser.phone || '',
             isActive: savedUser.isActive !== false,
+            mustChangePassword: true,
+            temporaryPassword,
             pageAccess: savedUser.pageAccess ? Object.fromEntries(savedUser.pageAccess) : {},
             createdAt: savedUser.createdAt,
             updatedAt: savedUser.updatedAt
@@ -509,13 +524,18 @@ const updateAdminUser = async (req, res) => {
         }
 
         const { username, email, password, role, phone } = req.body;
+        const requestedRole = role ? normalizeRole(role) : targetRole;
+        if (requestedRole === 'superAdmin' && currentRole !== 'superAdmin') {
+            return res.status(403).json({ message: 'Solo un super administrador puede asignar ese rol.' });
+        }
+        if (password !== undefined) {
+            return res.status(400).json({ message: 'Usá la opción de restablecimiento para generar una contraseña temporal.' });
+        }
 
         if (username) userToUpdate.username = username.trim();
         if (email) userToUpdate.email = email.trim();
         if (phone !== undefined) userToUpdate.phone = phone?.trim?.() || '';
-        if (role) userToUpdate.role = normalizeRole(role);
-        if (password) userToUpdate.password = await bcrypt.hash(password, 10);
-
+        if (role) userToUpdate.role = requestedRole;
         const savedUser = await userToUpdate.save();
         return res.json({
             id: savedUser._id,
@@ -524,12 +544,50 @@ const updateAdminUser = async (req, res) => {
             role: normalizeRole(savedUser.role),
             phone: savedUser.phone || '',
             isActive: savedUser.isActive !== false,
+            mustChangePassword: savedUser.mustChangePassword === true,
             pageAccess: savedUser.pageAccess ? Object.fromEntries(savedUser.pageAccess) : {},
             createdAt: savedUser.createdAt,
             updatedAt: savedUser.updatedAt
         });
     } catch (error) {
         return res.status(500).json({ message: error.message || 'No se pudo actualizar el usuario.' });
+    }
+};
+
+const resetAdminUserPassword = async (req, res) => {
+    const isAdmin = await ensureAdminAccess(req, res);
+    if (!isAdmin) return;
+
+    try {
+        const [targetUser, currentUser] = await Promise.all([
+            User.findById(req.params.id),
+            User.findById(req.user.id).select('role')
+        ]);
+        if (!targetUser) {
+            return res.status(404).json({ message: 'Usuario no encontrado.' });
+        }
+        if (!currentUser) {
+            return res.status(401).json({ message: 'Sesión inválida.' });
+        }
+
+        const currentRole = normalizeRole(currentUser.role);
+        if (!await canEditUser(req.user.id, req.params.id, currentRole)) {
+            return res.status(403).json({ message: 'No tienes permisos para restablecer la contraseña de este usuario.' });
+        }
+
+        const temporaryPassword = crypto.randomBytes(18).toString('hex');
+        targetUser.password = await bcrypt.hash(temporaryPassword, 10);
+        targetUser.mustChangePassword = true;
+        targetUser.sessionVersion = (targetUser.sessionVersion || 0) + 1;
+        await targetUser.save();
+
+        return res.json({
+            message: 'Se generó una contraseña temporal. El usuario deberá cambiarla al ingresar.',
+            user: { id: targetUser._id, username: targetUser.username },
+            temporaryPassword
+        });
+    } catch (error) {
+        return res.status(500).json({ message: error.message || 'No se pudo restablecer la contraseña.' });
     }
 };
 
@@ -709,6 +767,7 @@ module.exports = {
     getAdminUsers,
     createAdminUser,
     updateAdminUser,
+    resetAdminUserPassword,
     deleteAdminUser,
     toggleUserAccess,
     togglePageAccess

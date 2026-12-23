@@ -11,6 +11,7 @@ const {
     getAdminUsers,
     createAdminUser,
     updateAdminUser,
+    resetAdminUserPassword,
     deleteAdminUser,
     toggleUserAccess,
     togglePageAccess
@@ -41,6 +42,7 @@ router.get('/find-users', authRequired, findUsers);
 router.get('/admin/users', authRequired, getAdminUsers);
 router.post('/admin/users', authRequired, createAdminUser);
 router.put('/admin/users/:id', authRequired, updateAdminUser);
+router.post('/admin/users/:id/reset-password', authRequired, resetAdminUserPassword);
 router.delete('/admin/users/:id', authRequired, deleteAdminUser);
 router.patch('/admin/users/:id/access', authRequired, toggleUserAccess);
 router.patch('/admin/users/:id/page-access/:page', authRequired, togglePageAccess);

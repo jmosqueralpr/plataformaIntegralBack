@@ -31,6 +31,15 @@ const userSchema = new mongoose.Schema({
     type: Boolean,
     default: true
   },
+  mustChangePassword: {
+    type: Boolean,
+    default: false
+  },
+  sessionVersion: {
+    type: Number,
+    default: 0,
+    min: 0
+  },
   pageAccess: {
     type: Map,
     of: new mongoose.Schema({
