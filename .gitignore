@@ -15,7 +15,7 @@ logs/
 # Build output
 dist/
 build/
-uploads/base-photos/
+/uploads/
 
 # Coverage directory
 coverage/

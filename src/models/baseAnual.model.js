@@ -19,6 +19,30 @@ const a_enviarSchema = {
   }
 };
 
+const remitoSchema = new mongoose.Schema({
+  directory: {
+    type: String,
+    required: true
+  },
+  filename: {
+    type: String,
+    required: true
+  },
+  originalName: {
+    type: String,
+    required: true
+  },
+  size: {
+    type: Number,
+    required: true,
+    min: 1
+  },
+  uploadedAt: {
+    type: Date,
+    default: Date.now
+  }
+});
+
 const baseAnualSchema = new mongoose.Schema({
   base_id: {
     type: mongoose.Schema.Types.ObjectId,
@@ -51,6 +75,14 @@ const baseAnualSchema = new mongoose.Schema({
   referencia_envio: {
     type: String,
     trim: true
+  },
+  remitos_entrega: {
+    type: [remitoSchema],
+    default: []
+  },
+  remitos_recepcion: {
+    type: [remitoSchema],
+    default: []
   },
   fecha_recepcion: {
     type: Date
