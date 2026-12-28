@@ -12,6 +12,7 @@ const Base = require('../../models/base.model');
 const BaseAnual = require('../../models/baseAnual.model');
 const BaseEvento = require('../../models/baseEvento.model');
 const { getStoredPhotoPath } = require('../basePhotoStorage');
+const { getBaseDataFilePath } = require('../baseDataStorage');
 const { formatCampaignYearLabel, getCurrentCampaignStartYear } = require('../../utils/campaignPeriod');
 
 const { getStatus } = require('../../utils/tcpMonitor');
@@ -352,6 +353,35 @@ function buildBaseDetailsKeyboard(baseId, campaigns, photoCount = 0) {
   return keyboard;
 }
 
+function buildCampaignDetailsKeyboard(base, campaign, campaigns) {
+  const keyboard = buildBaseDetailsKeyboard(
+    base._id,
+    campaigns,
+    base.photos?.length || 0
+  );
+  const remitoCount = (campaign.remitos_entrega?.length || 0)
+    + (campaign.remitos_recepcion?.length || 0);
+
+  keyboard.unshift([{
+    text: `📄 Remitos (${remitoCount})`,
+    callback_data: `bases_remitos_${base._id}_${campaign.anio}`
+  }]);
+
+  return keyboard;
+}
+
+function canAccessBaseAIS(user) {
+  const role = String(user.role || 'user').trim().toLowerCase().replace(/[_\s]+/g, '');
+  if (role === 'superadmin') return true;
+  if (user.isActive === false) return false;
+
+  const pageAccess = typeof user.pageAccess?.get === 'function'
+    ? user.pageAccess.get('dashboardBaseAIS')
+    : user.pageAccess?.dashboardBaseAIS;
+
+  return !pageAccess || pageAccess.access !== false;
+}
+
 function buildCampaignDetailsText(base, campaign) {
   const formatItems = (items, showPrepared = false) => {
     if (!Array.isArray(items) || items.length === 0) return null;
@@ -496,8 +526,110 @@ async function mostrarCampaniaBase(chatId, messageId, baseId, year) {
     chatId,
     messageId,
     buildCampaignDetailsText(base, campaign),
-    buildBaseDetailsKeyboard(base._id, campaigns, base.photos?.length || 0)
+    buildCampaignDetailsKeyboard(base, campaign, campaigns)
   );
+}
+
+async function mostrarRemitosBase(chatId, messageId, baseId, year, requestedPage = 0) {
+  const [base, campaign] = await Promise.all([
+    Base.findById(baseId).select('nombre_base'),
+    BaseAnual.findOne({ base_id: baseId, anio: year })
+      .select('remitos_entrega remitos_recepcion')
+      .lean()
+  ]);
+
+  if (!base || !campaign) {
+    return editTelegramMessage(chatId, messageId, 'No encontré esa base o campaña.', [
+      [{ text: '↩️ Elegir otra base', callback_data: 'bases_consultar' }]
+    ]);
+  }
+
+  const remitos = [
+    ...(campaign.remitos_entrega || []).map((remito) => ({ ...remito, type: 'entrega' })),
+    ...(campaign.remitos_recepcion || []).map((remito) => ({ ...remito, type: 'recepcion' }))
+  ].sort((left, right) => new Date(right.uploadedAt) - new Date(left.uploadedAt));
+
+  if (!remitos.length) {
+    return editTelegramMessage(
+      chatId,
+      messageId,
+      `📄 No hay remitos cargados para ${escapeHtml(base.nombre_base)} · ${formatTelegramCampaignLabel(year)}.`,
+      [[{ text: '↩️ Volver a la campaña', callback_data: `bases_campania_${baseId}_${year}` }]]
+    );
+  }
+
+  const pageSize = 8;
+  const pageCount = Math.ceil(remitos.length / pageSize);
+  const page = Math.min(Math.max(Number(requestedPage) || 0, 0), pageCount - 1);
+  const currentRemitos = remitos.slice(page * pageSize, (page + 1) * pageSize);
+  const keyboard = currentRemitos.map((remito) => {
+    const typeLabel = remito.type === 'entrega' ? '📤 Entrega · ' : '📥 Recepción · ';
+    const filename = String(remito.filename || 'remito.pdf');
+    const label = filename.length > 44 ? `${filename.slice(0, 41)}...` : filename;
+
+    return [{
+      text: `${typeLabel}${label}`,
+      callback_data: `r:${baseId}:${year}:${remito._id}`
+    }];
+  });
+
+  const paginationButtons = [];
+  if (page > 0) {
+    paginationButtons.push({
+      text: '⬅️ Anteriores',
+      callback_data: `br:${baseId}:${year}:${page - 1}`
+    });
+  }
+  if (page + 1 < pageCount) {
+    paginationButtons.push({
+      text: 'Siguientes ➡️',
+      callback_data: `br:${baseId}:${year}:${page + 1}`
+    });
+  }
+  if (paginationButtons.length) keyboard.push(paginationButtons);
+  keyboard.push([{
+    text: '↩️ Volver a la campaña',
+    callback_data: `bases_campania_${baseId}_${year}`
+  }]);
+
+  return editTelegramMessage(
+    chatId,
+    messageId,
+    `📄 <b>Remitos de ${escapeHtml(base.nombre_base)}</b>\nCampaña ${formatTelegramCampaignLabel(year)} · elegí un archivo para recibirlo:`,
+    keyboard
+  );
+}
+
+async function enviarRemitoBase(chatId, baseId, year, remitoId) {
+  const [base, campaign] = await Promise.all([
+    Base.findById(baseId).select('nombre_base'),
+    BaseAnual.findOne({ base_id: baseId, anio: year })
+  ]);
+
+  if (!base || !campaign) {
+    return bot.sendMessage(chatId, 'No encontré esa base o campaña.');
+  }
+
+  const deliveryRemito = campaign.remitos_entrega.id(remitoId);
+  const receiptRemito = campaign.remitos_recepcion.id(remitoId);
+  const remito = deliveryRemito || receiptRemito;
+  if (!remito) return bot.sendMessage(chatId, 'Ese remito ya no está disponible.');
+
+  const filePath = getBaseDataFilePath(remito.directory, remito.filename);
+  try {
+    await fs.access(filePath);
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      return bot.sendMessage(chatId, 'El archivo del remito no está disponible en el servidor.');
+    }
+    throw error;
+  }
+
+  const typeLabel = deliveryRemito ? 'Entrega' : 'Recepción';
+  return bot.sendDocument(chatId, filePath, {
+    caption: `🧊 ${escapeHtml(base.nombre_base)} · Campaña ${formatTelegramCampaignLabel(year)}\n📄 Remito de ${typeLabel}`,
+    parse_mode: 'HTML'
+  });
 }
 
 const BASE_PHOTO_CATEGORY_LABELS = {
@@ -872,7 +1004,8 @@ bot.onText(/\/help/, async (msg) => {
     '• consultar y crear tareas',
     '• consultar vencimientos y configurar alertas',
     '• buscar soluciones técnicas',
-    '• consultar bases antárticas, campañas y eventos'
+    '• consultar bases antárticas, campañas y eventos',
+    '• solicitar remitos de entrega y recepción de campañas'
   ].join('\n');
 
   return bot.sendMessage(chatId, helpText);
@@ -1388,6 +1521,46 @@ bot.on('callback_query', async (query) => {
       query.message.message_id,
       campaignMatch[1],
       Number(campaignMatch[2])
+    );
+  }
+
+  const campaignRemitosMatch = data.match(/^bases_remitos_([a-f\d]{24})_(\d{4})$/i);
+  if (campaignRemitosMatch) {
+    if (!canAccessBaseAIS(user)) {
+      return bot.sendMessage(chatId, '❌ No tenés permisos para consultar remitos de bases.');
+    }
+    return mostrarRemitosBase(
+      chatId,
+      query.message.message_id,
+      campaignRemitosMatch[1],
+      Number(campaignRemitosMatch[2])
+    );
+  }
+
+  const remitoPageMatch = data.match(/^br:([a-f\d]{24}):(\d{4}):(\d+)$/i);
+  if (remitoPageMatch) {
+    if (!canAccessBaseAIS(user)) {
+      return bot.sendMessage(chatId, '❌ No tenés permisos para consultar remitos de bases.');
+    }
+    return mostrarRemitosBase(
+      chatId,
+      query.message.message_id,
+      remitoPageMatch[1],
+      Number(remitoPageMatch[2]),
+      Number(remitoPageMatch[3])
+    );
+  }
+
+  const remitoMatch = data.match(/^r:([a-f\d]{24}):(\d{4}):([a-f\d]{24})$/i);
+  if (remitoMatch) {
+    if (!canAccessBaseAIS(user)) {
+      return bot.sendMessage(chatId, '❌ No tenés permisos para descargar remitos de bases.');
+    }
+    return enviarRemitoBase(
+      chatId,
+      remitoMatch[1],
+      Number(remitoMatch[2]),
+      remitoMatch[3]
     );
   }
 
