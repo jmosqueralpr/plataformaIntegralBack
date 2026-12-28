@@ -25,6 +25,7 @@ function getBasePhotoFilename(base, category, sequence, mimeType) {
     receiver: 'receptor',
     transmitter_antenna: 'antena-transmisor',
     receiver_antenna: 'antena-receptor',
+    meteo: 'meteo',
     base: 'base',
     other: 'varias'
   }[category];

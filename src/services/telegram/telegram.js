@@ -505,6 +505,7 @@ const BASE_PHOTO_CATEGORY_LABELS = {
   receiver: 'Receptor AIS',
   transmitter_antenna: 'Antena del transmisor',
   receiver_antenna: 'Antena del receptor',
+  meteo: 'Meteo',
   base: 'Base',
   other: 'Otra foto'
 };

@@ -5,7 +5,7 @@ const mongoose = require('mongoose');
 const basePhotoSchema = new mongoose.Schema({
   category: {
     type: String,
-    enum: ['transmitter', 'receiver', 'transmitter_antenna', 'receiver_antenna', 'base', 'other'],
+    enum: ['transmitter', 'receiver', 'transmitter_antenna', 'receiver_antenna', 'meteo', 'base', 'other'],
     required: true
   },
   filename: {

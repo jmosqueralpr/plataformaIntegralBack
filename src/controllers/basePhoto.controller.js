@@ -16,6 +16,7 @@ const PHOTO_CATEGORIES = [
   'receiver',
   'transmitter_antenna',
   'receiver_antenna',
+  'meteo',
   'base',
   'other'
 ];
