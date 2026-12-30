@@ -6,15 +6,52 @@ const getTasks = async (req, res) => {
   try {
       console.log("Busco Task para usuario:", req.user.username);
 
-      const tasks = await Task.find({
+      const page = Math.max(parseInt(req.query.page, 10) || 1, 1);
+      const limit = Math.max(parseInt(req.query.limit, 10) || 20, 1);
+      const skip = (page - 1) * limit;
+
+      const { search, status, priority, showCompleted } = req.query;
+
+      const baseFilter = {
           $or: [
               { creator: req.user.username },
               { assignedTo: req.user.username }
           ]
-      }).select('+photos')/*.populate('user')*/;
+      };
+
+      if (search && search.trim()) {
+          const regex = { $regex: search.trim(), $options: 'i' };
+          baseFilter.$or.push(
+              { title: regex },
+              { description: regex }
+          );
+      }
+
+      if (status && status !== 'Todos') {
+          baseFilter.status = status;
+      }
+
+      if (priority && priority !== 'Todas') {
+          baseFilter.importance = priority;
+      }
+
+      if (showCompleted === 'true') {
+          baseFilter.status = 'Finalizada';
+      } else if (showCompleted !== undefined && showCompleted !== 'false') {
+          baseFilter.status = { $ne: 'Finalizada' };
+      } else if (showCompleted === 'false') {
+          baseFilter.status = { $ne: 'Finalizada' };
+      }
+
+      const [tasks, total] = await Promise.all([
+          Task.find(baseFilter).select('+photos').sort({ updatedAt: -1 }).skip(skip).limit(limit),
+          Task.countDocuments(baseFilter)
+      ]);
+
+      const totalPages = Math.ceil(total / limit);
 
       console.log("Estas son las tasks:", tasks);
-      res.json(tasks);
+      res.json({ tasks, total, page, totalPages, limit });
   } catch (error) {
       console.error("Error al buscar tasks:", error);
       res.status(500).json({ message: "Error al obtener las tareas" });
